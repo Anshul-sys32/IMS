@@ -1,0 +1,66 @@
+IMS PROPRIETARY SOFTWARE LICENSE
+Version 1.0
+
+Copyright (c) 2026 [Copyright Holder]. All Rights Reserved.
+
+IMPORTANT: This is a proprietary license notice, not an open-source license.
+
+1. OWNERSHIP
+The IMS software, including its source code, object code, documentation, designs,
+interfaces, and other original materials in this repository (the "Software"),
+is proprietary. Except for rights that cannot legally be restricted, all rights,
+title, and interest in the Software are reserved by the copyright holder.
+
+2. NO PUBLIC LICENSE GRANT
+No license or other permission is granted to any person merely by accessing,
+viewing, downloading, or possessing a copy of this repository or the Software.
+Without prior express written authorization from the copyright holder, you may
+not use, reproduce, copy, modify, adapt, translate, create derivative works
+from, publish, distribute, sublicense, sell, rent, lease, host, or otherwise
+commercially exploit the Software or any portion of it.
+
+3. AUTHORIZED USE
+Any permitted use must be covered by a separate written license or authorization
+issued by the copyright holder. Such authorization may impose additional
+conditions and may be limited by purpose, duration, users, devices, or territory.
+No rights are granted by implication, estoppel, or otherwise.
+
+4. THIRD-PARTY MATERIALS
+This license applies only to materials owned by the copyright holder. Third-party
+software, libraries, fonts, images, trademarks, and other materials remain
+subject to their respective owners' licenses and terms. Those terms may grant
+rights or impose obligations independently of this license. See
+docs/THIRD-PARTY-NOTICES.md when available.
+
+5. TRADEMARKS
+No permission is granted to use the names, logos, or trademarks of the copyright
+holder, Indian Oil Corporation Limited (IOCL), Indane, or any other third party.
+Any references to third-party names are for identification only and do not imply
+endorsement, sponsorship, or affiliation.
+
+6. DISCLAIMER
+To the maximum extent permitted by applicable law, the Software is provided
+"AS IS", without warranties or conditions of any kind, whether express or
+implied, including merchantability, fitness for a particular purpose, and
+non-infringement. The copyright holder is not liable for claims or damages
+arising from use of the Software, to the maximum extent permitted by law.
+
+7. TERMINATION
+Any permission granted under a separate written authorization may be terminated
+in accordance with that authorization. Upon termination, the recipient must
+stop the activities covered by the terminated permission and comply with any
+return or deletion obligations in the applicable authorization.
+
+8. GOVERNING LAW
+This notice does not select a governing law or forum. Any separate written
+license should specify the governing law and dispute-resolution terms.
+
+9. RESERVATION OF RIGHTS
+All rights not expressly granted in a separate written authorization are
+reserved.
+
+For permissions, contact the copyright holder through the contact details
+published by the copyright holder.
+
+The copyright-holder placeholder above must be replaced with the correct legal
+owner before this notice is relied upon for licensing or enforcement.
