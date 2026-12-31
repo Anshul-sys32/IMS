@@ -1,0 +1,16 @@
+name = "ims-api"
+main = "src/index.ts"
+compatibility_date = "2025-12-12"
+
+[vars]
+ENVIRONMENT = "local"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ims-local"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../../database/migrations"
+
+[[r2_buckets]]
+binding = "ATTACHMENTS"
+bucket_name = "ims-attachments-local"

@@ -1,0 +1,13 @@
+{
+  "name": "ims-monorepo",
+  "private": true,
+  "workspaces": ["services/api", "packages/api-contracts", "apps/web"],
+  "scripts": {
+    "lint": "npm run lint --workspace=services/api",
+    "typecheck": "npm run typecheck --workspace=services/api && npm run typecheck --workspace=packages/api-contracts",
+    "test": "npm run test --workspace=services/api",
+    "validate:migrations": "node services/api/scripts/validate-migrations.mjs"
+  },
+  "engines": { "node": ">=22" },
+  "packageManager": "npm@12.2.3"
+}
