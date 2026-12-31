@@ -61,6 +61,10 @@ export class InventoryService {
       return { state: 'ACCEPTED', transactionId: existing.transactionId, serverSequence: existing.serverSequence ?? 0 };
     }
 
+    if (['ADJUSTMENT', 'REVERSAL', 'SALE'].includes(transaction.transaction_type)) {
+      return this.reject(transaction, deviceId, 'DEDICATED_WORKFLOW_REQUIRED', 'Adjustments, reversals, and sales cannot be submitted through generic synchronization.');
+    }
+
     if (!transaction.inventory_state_before || !transaction.inventory_state_after) {
       if (transaction.transaction_type !== 'RECEIPT') {
         return this.reject(transaction, deviceId, 'INVALID_STOCK_STATES', 'A movement requires explicit before and after inventory states.');
@@ -68,11 +72,14 @@ export class InventoryService {
     }
 
     if (transaction.transaction_type === 'RECEIPT') {
+      if (transaction.source_location_id) {
+        return this.reject(transaction, deviceId, 'INVALID_RECEIPT', 'A receipt may credit a destination but cannot debit a source location.');
+      }
       if (!transaction.destination_location_id || !transaction.inventory_state_after) {
         return this.reject(transaction, deviceId, 'INVALID_STOCK_STATES', 'A receipt requires a destination location and inventory state.');
       }
-    } else if (!transaction.source_location_id || !transaction.inventory_state_before) {
-      return this.reject(transaction, deviceId, 'INVALID_STOCK_STATES', 'A stock movement requires a source location and inventory state.');
+    } else if (!transaction.source_location_id || !transaction.destination_location_id || !transaction.inventory_state_before || !transaction.inventory_state_after) {
+      return this.reject(transaction, deviceId, 'INVALID_STOCK_STATES', 'A transfer, dispatch, or return requires source and destination locations and explicit before/after states.');
     }
 
     if (transaction.destination_location_id && !transaction.inventory_state_after) {
