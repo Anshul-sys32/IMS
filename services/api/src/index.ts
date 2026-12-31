@@ -1,5 +1,15 @@
 import { Hono } from 'hono';
-import { syncBatchSchema } from '../../../packages/api-contracts/src/index.js';
+import {
+  syncBatchSchema,
+  consignmentCreateSchema,
+  consignmentReceiptSchema,
+  truckReconciliationSchema,
+  attachmentMetadataSchema
+} from '../../../packages/api-contracts/src/index.js';
+import { D1InventoryRepository } from './d1-inventory.js';
+import { canonicalPayloadHash, InventoryService, validateTruckReconciliation } from './inventory.js';
+import { hasPermission, parseP256PublicJwk, resolveBearerIdentity, resolveTrustedIdentity, sha256Hex, verifyP256Signature, type Role } from './auth.js';
+import { z } from 'zod';
 
 interface Env {
   DB: D1Database;
@@ -19,6 +29,18 @@ app.get('/health', context => context.json({ status: 'ok', service: 'ims-api' })
 app.get('/api/v1/health', context => context.json({ status: 'ok', apiVersion: 'v1' }));
 
 app.post('/api/v1/sync/transactions', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity) {
+    return context.json({
+      error: {
+        code: 'UNAUTHENTICATED',
+        message: 'A valid bearer session is required.',
+        request_id: context.res.headers.get('x-request-id')
+      }
+    }, 401);
+  }
+  const deviceId = identity.deviceId;
+
   const parsed = syncBatchSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) {
     return context.json({
@@ -31,15 +53,302 @@ app.post('/api/v1/sync/transactions', async context => {
     }, 400);
   }
 
+  const repository = new D1InventoryRepository(context.env.DB);
+  const service = new InventoryService(repository);
+  const results = [];
+
+  for (const transaction of parsed.data.transactions) {
+    const serverHash = await canonicalPayloadHash(transaction);
+    if (transaction.payload_hash !== serverHash) {
+      await repository.submitRejected(
+        transaction.client_tx_id,
+        serverHash,
+        deviceId,
+        'PAYLOAD_HASH_MISMATCH',
+        'The submitted payload hash does not match the server-computed canonical payload.'
+      );
+      results.push({
+        client_tx_id: transaction.client_tx_id,
+        state: 'REJECTED',
+        code: 'PAYLOAD_HASH_MISMATCH',
+        reason: 'The submitted payload hash does not match the server-computed canonical payload.'
+      });
+      continue;
+    }
+
+    const result = await service.submit({ ...transaction, payload_hash: serverHash }, deviceId);
+    results.push({ client_tx_id: transaction.client_tx_id, ...result });
+  }
+
+  const accepted = results.filter(result => result.state === 'ACCEPTED').length;
+  await context.env.DB.batch(results.map(result => context.env.DB.prepare(`
+    INSERT INTO audit_logs (
+      id, actor_user_id, device_id, action, entity_type, entity_id,
+      request_id, outcome, details_json
+    ) VALUES (?, ?, ?, 'SYNC_TRANSACTION', 'inventory_transaction', ?, ?, ?, ?)
+  `).bind(
+    crypto.randomUUID(), identity.userId, deviceId,
+    'client_tx_id' in result ? result.client_tx_id : null,
+    context.res.headers.get('x-request-id'),
+    result.state === 'ACCEPTED' ? 'ACCEPTED' : 'REJECTED',
+    JSON.stringify(result)
+  )));
   return context.json({
-    accepted: 0,
-    rejected: parsed.data.transactions.length,
-    results: parsed.data.transactions.map(() => ({
-      state: 'REJECTED',
-      code: 'NOT_PROVISIONED',
-      reason: 'Device authentication and inventory repository initialization are required before synchronization.'
-    }))
-  }, 501);
+    accepted,
+    rejected: results.length - accepted,
+    results
+  });
+});
+
+app.get('/api/v1/locations', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const result = await context.env.DB.prepare(`
+    SELECT id, code, name, location_type, parent_location_id, active
+    FROM locations WHERE active = 1 ORDER BY code
+  `).all();
+  return context.json({ locations: result.results });
+});
+
+app.get('/api/v1/cylinder-types', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const result = await context.env.DB.prepare(`
+    SELECT ct.id, ct.name, ct.capacity_liters, ct.category_id,
+           pc.name AS category_name
+    FROM cylinder_types ct
+    JOIN product_categories pc ON pc.id = ct.category_id
+    WHERE ct.active = 1 ORDER BY pc.name, ct.name
+  `).all();
+  return context.json({ cylinder_types: result.results });
+});
+
+app.get('/api/v1/inventory/balances', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const locationId = context.req.query('location_id');
+  const result = locationId
+    ? await context.env.DB.prepare(`SELECT * FROM inventory_balances WHERE location_id = ? ORDER BY cylinder_type_id, inventory_state`).bind(locationId).all()
+    : await context.env.DB.prepare(`SELECT * FROM inventory_balances ORDER BY location_id, cylinder_type_id, inventory_state`).all();
+  return context.json({ balances: result.results });
+});
+
+app.post('/api/v1/plant-consignments', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'consignments:create')) return context.json({ error: { code: 'FORBIDDEN', message: 'Consignment creation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const parsed = consignmentCreateSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid consignment payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const id = crypto.randomUUID();
+  await context.env.DB.prepare(`
+    INSERT INTO plant_consignments (
+      id, challan_reference, invoice_reference, expected_filled_quantity,
+      received_filled_quantity, empty_quantity_dispatched, rejected_damaged_quantity,
+      status, dispatch_at, created_by
+    ) VALUES (?, ?, ?, ?, 0, ?, 0, 'EXPECTED', ?, ?)
+  `).bind(
+    id,
+    parsed.data.challan_reference ?? null,
+    parsed.data.invoice_reference ?? null,
+    parsed.data.expected_filled_quantity,
+    parsed.data.empty_quantity_dispatched,
+    parsed.data.dispatch_at ?? null,
+    identity.userId
+  ).run();
+  return context.json({ consignment: { id, status: 'EXPECTED', ...parsed.data } }, 201);
+});
+
+app.get('/api/v1/plant-consignments', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'consignments:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Consignment access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const result = await context.env.DB.prepare(`SELECT * FROM plant_consignments ORDER BY created_at DESC`).all();
+  return context.json({ consignments: result.results });
+});
+
+app.post('/api/v1/plant-consignments/:id/receipt', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'consignments:receive')) return context.json({ error: { code: 'FORBIDDEN', message: 'Receipt reconciliation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const parsed = consignmentReceiptSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid receipt payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const consignmentId = context.req.param('id');
+  const existing = await context.env.DB.prepare(`SELECT expected_filled_quantity FROM plant_consignments WHERE id = ?`).bind(consignmentId).first<{ expected_filled_quantity: number }>();
+  if (!existing) return context.json({ error: { code: 'NOT_FOUND', message: 'Consignment not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
+  const discrepancy = parsed.data.discrepancy_quantity ?? existing.expected_filled_quantity - parsed.data.received_filled_quantity - parsed.data.rejected_damaged_quantity;
+  const status = parsed.data.received_filled_quantity === existing.expected_filled_quantity ? 'RECEIVED' : discrepancy === 0 ? 'RECEIVED' : 'PARTIAL';
+  await context.env.DB.prepare(`
+    UPDATE plant_consignments
+    SET received_filled_quantity = ?, rejected_damaged_quantity = ?,
+        discrepancy_quantity = ?, status = ?, received_at = ?
+    WHERE id = ?
+  `).bind(parsed.data.received_filled_quantity, parsed.data.rejected_damaged_quantity, discrepancy, status, parsed.data.received_at, consignmentId).run();
+  return context.json({ consignment_id: consignmentId, status, discrepancy_quantity: discrepancy });
+});
+
+const truckTripCreateSchema = z.object({
+  trip_number: z.string().min(1).max(100),
+  truck_location_id: z.string().min(1),
+  vehicle_reference: z.string().max(200).optional(),
+  started_at: z.string().datetime().optional()
+});
+
+app.post('/api/v1/truck-trips', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'trips:create')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck trip creation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const parsed = truckTripCreateSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid truck trip payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const id = crypto.randomUUID();
+  await context.env.DB.prepare(`
+    INSERT INTO truck_trips (
+      id, trip_number, truck_location_id, driver_user_id,
+      vehicle_reference, status, started_at
+    ) VALUES (?, ?, ?, ?, ?, 'IN_PROGRESS', ?)
+  `).bind(id, parsed.data.trip_number, parsed.data.truck_location_id, identity.userId, parsed.data.vehicle_reference ?? null, parsed.data.started_at ?? new Date().toISOString()).run();
+  return context.json({ trip: { id, status: 'IN_PROGRESS', ...parsed.data } }, 201);
+});
+
+app.get('/api/v1/truck-trips', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'trips:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck trip access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const result = await context.env.DB.prepare(`SELECT * FROM truck_trips ORDER BY started_at DESC`).all();
+  return context.json({ trips: result.results });
+});
+
+app.post('/api/v1/truck-trips/:id/reconcile', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'trips:reconcile')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck reconciliation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const parsed = truckReconciliationSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid reconciliation payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const tripId = context.req.param('id');
+  const trip = await context.env.DB.prepare(`SELECT id, status FROM truck_trips WHERE id = ?`).bind(tripId).first<{ id: string; status: string }>();
+  if (!trip) return context.json({ error: { code: 'NOT_FOUND', message: 'Truck trip not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
+  const validation = validateTruckReconciliation({
+    quantityTaken: parsed.data.quantity_taken,
+    quantitySold: parsed.data.quantity_sold,
+    unsoldFilledReturned: parsed.data.unsold_filled_returned,
+    goodEmptyReturned: parsed.data.good_empty_returned,
+    damagedEmptyReturned: parsed.data.damaged_empty_returned,
+    missingUnreturnedEmpty: parsed.data.missing_unreturned_empty
+  });
+  const discrepancyQuantity = validation.discrepancies.filled + validation.discrepancies.emptyExchange;
+  await context.env.DB.prepare(`
+    INSERT INTO truck_trip_inventory (
+      trip_id, cylinder_type_id, quantity_taken, quantity_sold,
+      unsold_filled_returned, good_empty_returned, damaged_empty_returned,
+      missing_unreturned_empty, discrepancy_quantity
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(trip_id, cylinder_type_id) DO UPDATE SET
+      quantity_taken = excluded.quantity_taken,
+      quantity_sold = excluded.quantity_sold,
+      unsold_filled_returned = excluded.unsold_filled_returned,
+      good_empty_returned = excluded.good_empty_returned,
+      damaged_empty_returned = excluded.damaged_empty_returned,
+      missing_unreturned_empty = excluded.missing_unreturned_empty,
+      discrepancy_quantity = excluded.discrepancy_quantity
+  `).bind(tripId, parsed.data.cylinder_type_id, parsed.data.quantity_taken, parsed.data.quantity_sold, parsed.data.unsold_filled_returned, parsed.data.good_empty_returned, parsed.data.damaged_empty_returned, parsed.data.missing_unreturned_empty, discrepancyQuantity).run();
+  await context.env.DB.prepare(`UPDATE truck_trips SET status = ? WHERE id = ?`).bind(validation.valid ? 'CLOSED' : 'AWAITING_RECONCILIATION', tripId).run();
+  return context.json({ trip_id: tripId, valid: validation.valid, discrepancies: validation.discrepancies, discrepancy_quantity: discrepancyQuantity });
+});
+
+app.post('/api/v1/attachments', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'attachments:upload')) return context.json({ error: { code: 'FORBIDDEN', message: 'Attachment upload is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+
+  let form: FormData;
+  try {
+    form = await context.req.formData();
+  } catch {
+    return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Multipart form data is required.', request_id: context.res.headers.get('x-request-id') } }, 400);
+  }
+
+  const uploaded = form.get('file');
+  if (!uploaded || typeof uploaded === 'string') {
+    return context.json({ error: { code: 'VALIDATION_ERROR', message: 'A non-empty file field is required.', request_id: context.res.headers.get('x-request-id') } }, 400);
+  }
+
+  const uploadedFile = uploaded as unknown as {
+    size: number;
+    name: string;
+    type: string;
+    arrayBuffer(): Promise<ArrayBuffer>;
+  };
+
+  if (uploadedFile.size === 0) {
+    return context.json({ error: { code: 'VALIDATION_ERROR', message: 'A non-empty file field is required.', request_id: context.res.headers.get('x-request-id') } }, 400);
+  }
+
+  if (uploadedFile.size > 10 * 1024 * 1024) {
+    return context.json({ error: { code: 'ATTACHMENT_TOO_LARGE', message: 'Attachments are limited to 10 MiB.', request_id: context.res.headers.get('x-request-id') } }, 413);
+  }
+
+  const id = crypto.randomUUID();
+  const safeName = uploadedFile.name.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 255);
+  const storageKey = `attachments/${id}/${safeName}`;
+  const bytes = await uploadedFile.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const sha256 = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+  await context.env.ATTACHMENTS.put(storageKey, bytes, {
+    httpMetadata: { contentType: uploadedFile.type || 'application/octet-stream' }
+  });
+
+  await context.env.DB.prepare(`
+    INSERT INTO attachments (
+      id, storage_key, storage_bucket, file_name, content_type,
+      byte_size, sha256, uploaded_by
+    ) VALUES (?, ?, 'ims-attachments-local', ?, ?, ?, ?, ?)
+  `).bind(id, storageKey, safeName, uploadedFile.type || 'application/octet-stream', uploadedFile.size, sha256, identity.userId).run();
+
+  return context.json({ attachment: { id, storage_key: storageKey, file_name: safeName, content_type: uploadedFile.type || 'application/octet-stream', byte_size: uploadedFile.size, sha256 } }, 201);
+});
+
+app.get('/api/v1/sync/cursor', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity) return context.json({ error: { code: 'DEVICE_NOT_ACTIVE', message: 'The device or bound user is not active.', request_id: context.res.headers.get('x-request-id') } }, 401);
+  const row = await context.env.DB.prepare(`SELECT last_server_sequence, updated_at FROM device_sync_cursors WHERE device_id = ?`).bind(deviceId).first<{ last_server_sequence: number; updated_at: string }>();
+  return context.json({ cursor: row?.last_server_sequence ?? 0, updated_at: row?.updated_at ?? null });
+});
+
+app.get('/api/v1/sync/transactions', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory synchronization access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+
+  const cursorRow = await context.env.DB.prepare(`SELECT last_server_sequence FROM device_sync_cursors WHERE device_id = ?`).bind(deviceId).first<{ last_server_sequence: number }>();
+  const requestedCursor = Number(context.req.query('cursor') ?? cursorRow?.last_server_sequence ?? 0);
+  const limit = Math.min(Math.max(Number(context.req.query('limit') ?? 100), 1), 100);
+  const result = await context.env.DB.prepare(`
+    SELECT transaction_id, client_tx_id, transaction_type, cylinder_type_id,
+           source_location_id, destination_location_id, quantity,
+           inventory_state_before, inventory_state_after,
+           server_sequence, server_timestamp, client_timestamp,
+           reason, reference_type, reference_id, attachment_id
+    FROM inventory_ledger
+    WHERE server_sequence > ?
+    ORDER BY server_sequence ASC
+    LIMIT ?
+  `).bind(requestedCursor, limit).all();
+
+  const rows = result.results as Array<{ server_sequence: number }>;
+  const nextCursor = rows.length ? rows[rows.length - 1]?.server_sequence : requestedCursor;
+  await context.env.DB.prepare(`
+    INSERT INTO device_sync_cursors (device_id, last_server_sequence, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(device_id) DO UPDATE SET
+      last_server_sequence = excluded.last_server_sequence,
+      updated_at = excluded.updated_at
+  `).bind(deviceId, nextCursor ?? requestedCursor, new Date().toISOString()).run();
+
+  return context.json({ transactions: result.results, cursor: nextCursor ?? requestedCursor, has_more: rows.length === limit });
 });
 
 app.onError((error, context) => {
@@ -60,5 +369,180 @@ app.notFound(context => context.json({
     request_id: context.res.headers.get('x-request-id')
   }
 }, 404));
+
+const deviceEnrollmentCreateSchema = z.object({
+  user_id: z.string().min(1),
+  device_name: z.string().min(1).max(200).default('Provisioned device'),
+  platform: z.enum(['ANDROID', 'WINDOWS', 'WEB']),
+  expires_minutes: z.number().int().min(1).max(30).default(10)
+});
+
+const deviceEnrollmentCompleteSchema = z.object({
+  public_key: z.string().min(20).max(10000),
+  device_name: z.string().min(1).max(200).optional()
+});
+
+app.post('/api/v1/device-enrollments', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'devices:manage')) return context.json({ error: { code: 'FORBIDDEN', message: 'Device provisioning is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const parsed = deviceEnrollmentCreateSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid enrollment payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+
+  const targetUser = await context.env.DB.prepare(`SELECT id, status FROM users WHERE id = ?`).bind(parsed.data.user_id).first<{ id: string; status: string }>();
+  if (!targetUser || targetUser.status !== 'ACTIVE') return context.json({ error: { code: 'USER_NOT_ACTIVE', message: 'The target user is not active.', request_id: context.res.headers.get('x-request-id') } }, 404);
+
+  const enrollmentId = crypto.randomUUID();
+  const code = crypto.randomUUID().replaceAll('-', '');
+  const codeHash = await sha256Hex(code);
+  const expiresAt = new Date(Date.now() + parsed.data.expires_minutes * 60 * 1000).toISOString();
+  await context.env.DB.prepare(`
+    INSERT INTO device_enrollments (
+      id, user_id, code_hash, status, expires_at, created_at
+    ) VALUES (?, ?, ?, 'PENDING', ?, ?)
+  `).bind(enrollmentId, parsed.data.user_id, codeHash, expiresAt, new Date().toISOString()).run();
+
+  await context.env.DB.prepare(`
+    INSERT INTO audit_logs (
+      id, actor_user_id, device_id, action, entity_type, entity_id,
+      request_id, outcome, details_json
+    ) VALUES (?, ?, ?, 'DEVICE_ENROLLMENT_CREATED', 'device_enrollment', ?, ?, 'ACCEPTED', ?)
+  `).bind(crypto.randomUUID(), identity.userId, deviceId, enrollmentId, context.res.headers.get('x-request-id'), JSON.stringify({ expires_at: expiresAt, platform: parsed.data.platform })).run();
+
+  return context.json({
+    enrollment: { id: enrollmentId, code, expires_at: expiresAt, platform: parsed.data.platform, status: 'PENDING' },
+    warning: 'The code is secret and shown once. It must never be reused as a permanent credential.'
+  }, 201);
+});
+
+app.post('/api/v1/device-enrollments/:code/complete', async context => {
+  const parsed = deviceEnrollmentCompleteSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid enrollment completion payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  try {
+    parseP256PublicJwk(parsed.data.public_key);
+  } catch {
+    return context.json({ error: { code: 'INVALID_PUBLIC_KEY', message: 'Only P-256 public EC keys are accepted; private-key material is prohibited.', request_id: context.res.headers.get('x-request-id') } }, 400);
+  }
+  const code = context.req.param('code');
+  const codeHash = await sha256Hex(code);
+  const enrollment = await context.env.DB.prepare(`
+    SELECT id, user_id, status, expires_at
+    FROM device_enrollments
+    WHERE code_hash = ?
+  `).bind(codeHash).first<{ id: string; user_id: string; status: string; expires_at: string }>();
+
+  if (!enrollment) return context.json({ error: { code: 'ENROLLMENT_INVALID', message: 'The enrollment code is invalid.', request_id: context.res.headers.get('x-request-id') } }, 404);
+  if (enrollment.status !== 'PENDING') return context.json({ error: { code: 'ENROLLMENT_ALREADY_USED', message: 'The enrollment code was already used or revoked.', request_id: context.res.headers.get('x-request-id') } }, 409);
+  if (new Date(enrollment.expires_at).getTime() <= Date.now()) {
+    await context.env.DB.prepare(`UPDATE device_enrollments SET status = 'EXPIRED' WHERE id = ?`).bind(enrollment.id).run();
+    return context.json({ error: { code: 'ENROLLMENT_EXPIRED', message: 'The enrollment code has expired.', request_id: context.res.headers.get('x-request-id') } }, 410);
+  }
+
+  const deviceId = crypto.randomUUID();
+  await context.env.DB.batch([
+    context.env.DB.prepare(`
+      INSERT INTO devices (
+        id, user_id, name, platform, public_key, status, registered_at
+      ) VALUES (?, ?, ?, 'ANDROID', ?, 'PENDING', ?)
+    `).bind(deviceId, enrollment.user_id, parsed.data.device_name ?? 'Provisioned Android device', parsed.data.public_key, new Date().toISOString()),
+    context.env.DB.prepare(`
+      UPDATE device_enrollments
+      SET device_id = ?, public_key = ?, status = 'USED', used_at = ?
+      WHERE id = ? AND status = 'PENDING'
+    `).bind(deviceId, parsed.data.public_key, new Date().toISOString(), enrollment.id)
+  ]);
+
+  return context.json({ device: { id: deviceId, status: 'PENDING_APPROVAL' } }, 201);
+});
+
+app.post('/api/v1/device-enrollments/:id/approve', async context => {
+  const deviceId = context.req.header('x-device-id');
+  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  if (!identity || !hasPermission(identity.role, 'devices:manage')) return context.json({ error: { code: 'FORBIDDEN', message: 'Device approval is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const enrollmentId = context.req.param('id');
+  const enrollment = await context.env.DB.prepare(`SELECT id, device_id FROM device_enrollments WHERE id = ? AND status = 'USED'`).bind(enrollmentId).first<{ id: string; device_id: string | null }>();
+  if (!enrollment?.device_id) return context.json({ error: { code: 'NOT_FOUND', message: 'Completed enrollment not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
+  await context.env.DB.prepare(`UPDATE devices SET status = 'ACTIVE', registered_at = ? WHERE id = ?`).bind(new Date().toISOString(), enrollment.device_id).run();
+  await context.env.DB.prepare(`
+    INSERT INTO audit_logs (id, actor_user_id, device_id, action, entity_type, entity_id, request_id, outcome)
+    VALUES (?, ?, ?, 'DEVICE_APPROVED', 'device', ?, ?, 'ACCEPTED')
+  `).bind(crypto.randomUUID(), identity.userId, deviceId, enrollment.device_id, context.res.headers.get('x-request-id')).run();
+  return context.json({ device_id: enrollment.device_id, status: 'ACTIVE' });
+});
+
+const authChallengeSchema = z.object({ device_id: z.string().min(1) });
+const authVerifySchema = z.object({
+  challenge_id: z.string().uuid(),
+  nonce: z.string().min(32).max(128),
+  signature: z.string().min(64).max(8192)
+});
+
+app.post('/api/v1/auth/challenges', async context => {
+  const parsed = authChallengeSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid challenge request.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const device = await context.env.DB.prepare(`
+    SELECT d.id, d.status, d.public_key, u.status AS user_status
+    FROM devices d JOIN users u ON u.id = d.user_id
+    WHERE d.id = ?
+  `).bind(parsed.data.device_id).first<{ id: string; status: string; public_key: string | null; user_status: string }>();
+  if (!device || device.status !== 'ACTIVE' || device.user_status !== 'ACTIVE' || !device.public_key) {
+    return context.json({ error: { code: 'DEVICE_NOT_AUTHENTICABLE', message: 'The device is not active or does not have a public key.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  }
+  const challengeId = crypto.randomUUID();
+  const nonce = [...crypto.getRandomValues(new Uint8Array(32))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  const nonceHash = await sha256Hex(nonce);
+  const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+  await context.env.DB.prepare(`
+    INSERT INTO auth_challenges (id, device_id, nonce, nonce_hash, expires_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).bind(challengeId, device.id, nonce, nonceHash, expiresAt).run();
+  return context.json({ challenge_id: challengeId, challenge: nonce, expires_at: expiresAt }, 201);
+});
+
+app.post('/api/v1/auth/verify', async context => {
+  const parsed = authVerifySchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid proof payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const challenge = await context.env.DB.prepare(`
+    SELECT c.id, c.device_id, c.nonce, c.nonce_hash, c.expires_at, c.consumed_at,
+           d.public_key, d.status AS device_status, u.id AS user_id, u.status AS user_status
+    FROM auth_challenges c
+    JOIN devices d ON d.id = c.device_id
+    JOIN users u ON u.id = d.user_id
+    WHERE c.id = ?
+  `).bind(parsed.data.challenge_id).first<{
+    id: string; device_id: string; nonce: string; nonce_hash: string; expires_at: string; consumed_at: string | null;
+    public_key: string | null; device_status: string; user_id: string; user_status: string;
+  }>();
+  if (!challenge) return context.json({ error: { code: 'CHALLENGE_NOT_FOUND', message: 'The challenge was not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
+  if (challenge.consumed_at) return context.json({ error: { code: 'CHALLENGE_USED', message: 'The challenge was already consumed.', request_id: context.res.headers.get('x-request-id') } }, 409);
+  if (new Date(challenge.expires_at).getTime() <= Date.now()) return context.json({ error: { code: 'CHALLENGE_EXPIRED', message: 'The challenge has expired.', request_id: context.res.headers.get('x-request-id') } }, 410);
+  if (challenge.nonce !== parsed.data.nonce || await sha256Hex(parsed.data.nonce) !== challenge.nonce_hash) {
+    return context.json({ error: { code: 'CHALLENGE_MISMATCH', message: 'The challenge nonce is incorrect.', request_id: context.res.headers.get('x-request-id') } }, 400);
+  }
+  if (!challenge.public_key || challenge.device_status !== 'ACTIVE' || challenge.user_status !== 'ACTIVE') {
+    return context.json({ error: { code: 'DEVICE_NOT_AUTHENTICABLE', message: 'The device or bound user is not active.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  }
+
+  let verified = false;
+  try {
+    verified = await verifyP256Signature(challenge.public_key, parsed.data.nonce, parsed.data.signature);
+  } catch {
+    verified = false;
+  }
+  if (!verified) return context.json({ error: { code: 'INVALID_SIGNATURE', message: 'The challenge signature is invalid.', request_id: context.res.headers.get('x-request-id') } }, 401);
+
+  const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = [...tokenBytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  const tokenHash = await sha256Hex(token);
+  const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  await context.env.DB.batch([
+    context.env.DB.prepare(`UPDATE auth_challenges SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL`).bind(new Date().toISOString(), challenge.id),
+    context.env.DB.prepare(`
+      INSERT INTO auth_sessions (id, device_id, user_id, token_hash, expires_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).bind(crypto.randomUUID(), challenge.device_id, challenge.user_id, tokenHash, expiresAt)
+  ]);
+  return context.json({ access_token: token, token_type: 'Bearer', expires_at: expiresAt });
+});
 
 export default app;

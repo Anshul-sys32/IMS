@@ -13,6 +13,11 @@ Last updated: 2026-12-31
 - Added inventory domain rules and an in-memory invariant test repository.
 - Added nine domain/migration tests covering the primary requested invariants.
 - Installed workspace dependencies and generated `package-lock.json`.
+- Added D1 guarded inventory repository and device-bound synchronization route foundation.
+- Added server canonical payload hash validation.
+- Expanded domain/migration tests covering the primary requested invariants.
+- Added consignment, truck trip/reconciliation, attachment, sync cursor, and device enrollment routes.
+- Added dedicated atomic server sequence migration and trusted identity resolution.
 
 ## In progress / remaining
 
@@ -26,25 +31,33 @@ Last updated: 2026-12-31
 ### Stage B — Database foundation
 
 - [x] Initial normalized D1 migration.
-- [ ] Apply migration to a real local D1 database.
-- [ ] Add synthetic seed fixtures.
-- [ ] Add migration regression test beyond static SQL checks.
+- [x] Apply migration to a local D1 database.
+- [x] Add synthetic seed fixtures.
+- [x] Add migration regression test beyond static SQL checks.
 
 ### Stage C — Backend foundation
 
 - [x] Hono and Wrangler package setup.
 - [x] Health and versioned API routing.
 - [x] Zod request validation and consistent error middleware foundations.
-- [ ] D1 repositories and authentication middleware.
-- [ ] Complete inventory sync endpoint implementation.
+- [x] D1 repository foundation and active-device check.
+- [ ] Full authentication middleware and role authorization.
+- [x] P-256 challenge, signature verification, and short-lived bearer session foundation.
+- [ ] Production key lifecycle and bearer revocation workflow.
+- [ ] Remaining inventory sync race/concurrency validation.
 - [ ] Attachments/R2 implementation.
+- [x] Trusted device-to-user-role lookup and inventory submit permission check.
+- [x] Active-device and trusted role lookup.
+- [x] Local D1 migration and synthetic seed execution.
+- [ ] Full proof-of-possession authentication middleware.
 
 ### Stage D — Domain foundation
 
 - [x] Idempotency and payload conflict domain logic.
 - [x] Negative-stock preflight and truck reconciliation domain rules.
 - [x] RBAC permission helper.
-- [ ] D1 atomic `batch` repository implementation and race validation.
+- [x] D1 guarded `batch` repository foundation.
+- [ ] D1 race/concurrency validation with an actual local database.
 - [ ] Remaining inventory workflow endpoints and approval rules.
 
 ### Not started
@@ -59,11 +72,28 @@ Last updated: 2026-12-31
 - Migration application: passed in in-memory SQLite; 21 tables created.
 - API and contract type-check: passed.
 - API lint/type-check: passed (the lint script currently runs `tsc --noEmit`).
-- Vitest: passed; 1 test file and 9 tests passed.
+- Vitest: passed; 1 test file and 10 invariant tests passed.
 - Wrangler: passed dry-run build; no configuration warnings after D1 migration configuration correction.
 - npm install: passed. npm reported 10 dependency audit findings, including 2 critical, requiring follow-up dependency review rather than force-upgrade.
-- .NET: SDK 8.0.133 is installed, not the requested .NET 10 SDK; WPF scaffolding is not initialized or buildable.
-- Android: tooling availability not yet verified.
+- .NET: SDK 8.0.133 is installed, not the requested .NET 10 SDK; WPF is scaffolded but cannot build here and requires a Windows-targeting .NET 10 SDK/workload.
+- Android: Gradle 8.14.3 and Android SDK 36 build the debug APK successfully in this environment.
+- Local Wrangler D1 migration: passed; 36 migration statements executed.
+- Synthetic seed loading: passed; 6 statements executed.
+- Device-to-user-role join: passed for `synthetic-device` as `STAFF`.
+- Local sync smoke test: passed; one transfer debited 3 cylinders and credited 3 cylinders.
+- Duplicate retry smoke test: passed; ledger count remained 1 and sync count remained 1.
+- Local sequence migration: passed; 4 migration statements executed.
+- Negative-stock sync: passed; quantity remained unchanged and no ledger entry was created.
+- Reused ID with changed canonical payload: passed; `ID_PAYLOAD_CONFLICT` returned.
+- Consignment create/receipt: passed locally with synthetic fixtures.
+- Truck trip/reconciliation: passed locally with a balanced reconciliation.
+- R2 attachment upload: passed locally with D1 metadata persisted.
+- Enrollment create/complete/approve: passed locally with synthetic P-256 public-key fixture.
+- P-256 challenge proof: passed locally; Android-compatible P1363 signature issued a bearer session.
+- Bearer-authenticated sync: passed locally; one synthetic transfer accepted with server sequence 2.
+- React web production build: passed.
+- Android Gradle configuration and debug APK build: passed locally with the provisioned Android SDK.
+- WPF scaffold: created; build blocked on Linux and the uninstalled .NET 10 SDK/WPF workload.
 
 ## Blockers / verification needed
 

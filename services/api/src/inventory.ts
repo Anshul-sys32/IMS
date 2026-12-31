@@ -1,9 +1,9 @@
 import type { InventoryTransaction } from '../../../packages/api-contracts/src/index.js';
 
 export type InventoryRepository = {
-  findByClientTxId(clientTxId: string): Promise<{ payloadHash: string; transactionId: string; state: 'ACCEPTED' | 'REJECTED'; reason?: string } | null>;
+  findByClientTxId(clientTxId: string): Promise<{ payloadHash: string; transactionId: string; state: 'ACCEPTED' | 'REJECTED'; reason?: string; serverSequence?: number } | null>;
   getBalance(locationId: string, cylinderTypeId: string, state: InventoryTransaction['inventory_state_before'] | InventoryTransaction['inventory_state_after']): Promise<number>;
-  submitAccepted(transaction: InventoryTransaction, transactionId: string, payloadHash: string, serverSequence: number): Promise<void>;
+  submitAccepted(transaction: InventoryTransaction, transactionId: string, payloadHash: string, serverSequence: number, deviceId: string): Promise<boolean>;
   submitRejected(clientTxId: string, payloadHash: string, deviceId: string, code: string, reason: string): Promise<void>;
   nextSequence(): Promise<number>;
 };
@@ -43,13 +43,25 @@ export class InventoryService {
       if (existing.state === 'REJECTED') {
         return { state: 'REJECTED', code: 'PREVIOUSLY_REJECTED', reason: existing.reason ?? 'This transaction was previously rejected.' };
       }
-      return { state: 'ACCEPTED', transactionId: existing.transactionId, serverSequence: 0 };
+      return { state: 'ACCEPTED', transactionId: existing.transactionId, serverSequence: existing.serverSequence ?? 0 };
     }
 
     if (!transaction.inventory_state_before || !transaction.inventory_state_after) {
       if (transaction.transaction_type !== 'RECEIPT') {
         return this.reject(transaction, deviceId, 'INVALID_STOCK_STATES', 'A movement requires explicit before and after inventory states.');
       }
+    }
+
+    if (transaction.transaction_type === 'RECEIPT') {
+      if (!transaction.destination_location_id || !transaction.inventory_state_after) {
+        return this.reject(transaction, deviceId, 'INVALID_STOCK_STATES', 'A receipt requires a destination location and inventory state.');
+      }
+    } else if (!transaction.source_location_id || !transaction.inventory_state_before) {
+      return this.reject(transaction, deviceId, 'INVALID_STOCK_STATES', 'A stock movement requires a source location and inventory state.');
+    }
+
+    if (transaction.destination_location_id && !transaction.inventory_state_after) {
+      return this.reject(transaction, deviceId, 'INVALID_STOCK_STATES', 'A destination credit requires an inventory state.');
     }
 
     if (transaction.source_location_id) {
@@ -71,7 +83,10 @@ export class InventoryService {
 
     const serverSequence = await this.repository.nextSequence();
     const transactionId = transaction.transaction_id ?? crypto.randomUUID();
-    await this.repository.submitAccepted(transaction, transactionId, transaction.payload_hash, serverSequence);
+    const accepted = await this.repository.submitAccepted(transaction, transactionId, transaction.payload_hash, serverSequence, deviceId);
+    if (!accepted) {
+      return this.reject(transaction, deviceId, 'INSUFFICIENT_STOCK', 'The authoritative source balance is insufficient.');
+    }
     return { state: 'ACCEPTED', transactionId, serverSequence };
   }
 
@@ -79,4 +94,20 @@ export class InventoryService {
     await this.repository.submitRejected(transaction.client_tx_id, transaction.payload_hash, deviceId, code, reason);
     return { state: 'REJECTED', code, reason };
   }
+}
+
+export async function canonicalPayloadHash(payload: unknown): Promise<string> {
+  const canonicalize = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonicalize);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+        .filter(([key]) => key !== 'payload_hash')
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, child]) => [key, canonicalize(child)]));
+    }
+    return value;
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(canonicalize(payload)));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }

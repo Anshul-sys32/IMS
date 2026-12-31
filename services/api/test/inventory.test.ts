@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
-import { InventoryService, validateTruckReconciliation, type InventoryRepository } from '../src/inventory.js';
+import { canonicalPayloadHash, InventoryService, validateTruckReconciliation, type InventoryRepository } from '../src/inventory.js';
 import type { InventoryTransaction } from '../../../packages/api-contracts/src/index.js';
-import { hasPermission } from '../src/auth.js';
+import { hasPermission, isRole, parseP256PublicJwk } from '../src/auth.js';
 
 class InMemoryInventoryRepository implements InventoryRepository {
   balances = new Map<string, number>();
-  submissions = new Map<string, { payloadHash: string; transactionId: string; state: 'ACCEPTED'|'REJECTED'; reason?: string }>();
+  submissions = new Map<string, { payloadHash: string; transactionId: string; state: 'ACCEPTED'|'REJECTED'; reason?: string; serverSequence?: number }>();
   acceptedCount = 0;
   sequence = 0;
 
@@ -17,7 +17,7 @@ class InMemoryInventoryRepository implements InventoryRepository {
   async getBalance(locationId: string, cylinderTypeId: string, state: string | undefined) {
     return this.balances.get(this.key(locationId, cylinderTypeId, state ?? '')) ?? 0;
   }
-  async submitAccepted(transaction: InventoryTransaction, transactionId: string, payloadHash: string, serverSequence: number) {
+  async submitAccepted(transaction: InventoryTransaction, transactionId: string, payloadHash: string, serverSequence: number, _deviceId: string) {
     if (transaction.source_location_id && transaction.inventory_state_before) {
       const sourceKey = this.key(transaction.source_location_id, transaction.cylinder_type_id, transaction.inventory_state_before);
       this.balances.set(sourceKey, (this.balances.get(sourceKey) ?? 0) - transaction.quantity);
@@ -26,8 +26,9 @@ class InMemoryInventoryRepository implements InventoryRepository {
       const destKey = this.key(transaction.destination_location_id, transaction.cylinder_type_id, transaction.inventory_state_after);
       this.balances.set(destKey, (this.balances.get(destKey) ?? 0) + transaction.quantity);
     }
-    this.submissions.set(transaction.client_tx_id, { payloadHash, transactionId, state: 'ACCEPTED' });
+    this.submissions.set(transaction.client_tx_id, { payloadHash, transactionId, state: 'ACCEPTED', serverSequence });
     this.acceptedCount++;
+    return true;
   }
   async submitRejected(clientTxId: string, payloadHash: string, _deviceId: string, _code: string, reason: string) {
     this.submissions.set(clientTxId, { payloadHash, transactionId: '', state: 'REJECTED', reason });
@@ -96,6 +97,10 @@ describe('inventory correctness', () => {
     expect(hasPermission('STAFF','inventory:outer-godown')).toBe(true);
     expect(hasPermission('DRIVER','inventory:outer-godown')).toBe(false);
     expect(hasPermission('DRIVER','trips:reconcile')).toBe(true);
+    expect(hasPermission('STAFF','inventory:submit')).toBe(true);
+    expect(hasPermission('DRIVER','inventory:submit')).toBe(true);
+    expect(isRole('STAFF')).toBe(true);
+    expect(isRole('CLIENT_PROVIDED_ADMIN')).toBe(false);
   });
 
   it('does not duplicate stock after an offline retry', async () => {
@@ -105,6 +110,19 @@ describe('inventory correctness', () => {
     await service.submit(transaction, 'android-1');
     await service.submit(transaction, 'android-1');
     expect(repo.acceptedCount).toBe(1);
+  });
+
+  it('computes a stable canonical payload hash regardless of key order', async () => {
+    const left = await canonicalPayloadHash({ b: 2, a: 1, payload_hash: 'ignored' });
+    const right = await canonicalPayloadHash({ a: 1, b: 2, payload_hash: 'also-ignored' });
+    expect(left).toBe(right);
+    expect(left).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('accepts P-256 public JWK data and rejects private key material', () => {
+    const publicJwk = JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43) });
+    expect(parseP256PublicJwk(publicJwk).crv).toBe('P-256');
+    expect(() => parseP256PublicJwk(JSON.stringify({ kty: 'EC', crv: 'P-256', x: 'x'.repeat(43), y: 'y'.repeat(43), d: 'private' }))).toThrow('PRIVATE_KEY_NOT_ALLOWED');
   });
 
   it('migration prevents silent ledger update and delete', async () => {

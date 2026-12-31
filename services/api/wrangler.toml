@@ -1,6 +1,6 @@
 name = "ims-api"
 main = "src/index.ts"
-compatibility_date = "2025-12-12"
+compatibility_date = "2025-12-10"
 
 [vars]
 ENVIRONMENT = "local"
