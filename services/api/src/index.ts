@@ -11,7 +11,7 @@ import {
 } from '../../../packages/api-contracts/src/index.js';
 import { D1InventoryRepository } from './d1-inventory.js';
 import { canonicalPayloadHash, InventoryService, validateTruckReconciliation } from './inventory.js';
-import { hasPermission, parseP256PublicJwk, resolveBearerIdentity, sha256Hex, verifyP256Signature, type Role } from './auth.js';
+import { hasPermission, parseP256PublicJwk, resolveBearerIdentity, sha256Hex, verifyP256Signature } from './auth.js';
 import { z } from 'zod';
 
 interface Env {
@@ -141,12 +141,16 @@ app.post('/api/v1/sync/transactions', async context => {
 
 app.get('/api/v1/locations', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
-  const result = await context.env.DB.prepare(`
-    SELECT id, code, name, location_type, parent_location_id, active
-    FROM locations WHERE active = 1 ORDER BY code
-  `).all();
+  const result = identity.role === 'STAFF'
+    ? await context.env.DB.prepare(`
+        SELECT id, code, name, location_type, parent_location_id, active
+        FROM locations WHERE active = 1 AND location_type = 'OUTER_GODOWN' ORDER BY code
+      `).all()
+    : await context.env.DB.prepare(`
+        SELECT id, code, name, location_type, parent_location_id, active
+        FROM locations WHERE active = 1 ORDER BY code
+      `).all();
   return context.json({ locations: result.results });
 });
 
@@ -166,9 +170,18 @@ app.get('/api/v1/cylinder-types', async context => {
 
 app.get('/api/v1/inventory/balances', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const locationId = context.req.query('location_id');
+  if (identity.role === 'STAFF') {
+    if (locationId) {
+      const location = await context.env.DB.prepare(`SELECT id FROM locations WHERE id = ? AND active = 1 AND location_type = 'OUTER_GODOWN'`).bind(locationId).first();
+      if (!location) return context.json({ error: { code: 'FORBIDDEN', message: 'Staff may only view outer-godown balances.', request_id: context.res.headers.get('x-request-id') } }, 403);
+    }
+    const result = locationId
+      ? await context.env.DB.prepare(`SELECT * FROM inventory_balances WHERE location_id = ? ORDER BY cylinder_type_id, inventory_state`).bind(locationId).all()
+      : await context.env.DB.prepare(`SELECT * FROM inventory_balances WHERE location_id IN (SELECT id FROM locations WHERE location_type = 'OUTER_GODOWN' AND active = 1) ORDER BY location_id, cylinder_type_id, inventory_state`).all();
+    return context.json({ balances: result.results });
+  }
   const result = locationId
     ? await context.env.DB.prepare(`SELECT * FROM inventory_balances WHERE location_id = ? ORDER BY cylinder_type_id, inventory_state`).bind(locationId).all()
     : await context.env.DB.prepare(`SELECT * FROM inventory_balances ORDER BY location_id, cylinder_type_id, inventory_state`).all();
@@ -367,21 +380,36 @@ app.get('/api/v1/sync/transactions', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory synchronization access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  if (identity.role === 'DRIVER') return context.json({ error: { code: 'TRIP_WORKFLOW_REQUIRED', message: 'Driver synchronization is limited to assigned-trip workflows, which are not yet enabled.' } }, 403);
 
   const cursorRow = await context.env.DB.prepare(`SELECT last_server_sequence FROM device_sync_cursors WHERE device_id = ?`).bind(deviceId).first<{ last_server_sequence: number }>();
   const requestedCursor = Number(context.req.query('cursor') ?? cursorRow?.last_server_sequence ?? 0);
   const limit = Math.min(Math.max(Number(context.req.query('limit') ?? 100), 1), 100);
-  const result = await context.env.DB.prepare(`
-    SELECT transaction_id, client_tx_id, transaction_type, cylinder_type_id,
-           source_location_id, destination_location_id, quantity,
-           inventory_state_before, inventory_state_after,
-           server_sequence, server_timestamp, client_timestamp,
-           reason, reference_type, reference_id, attachment_id
-    FROM inventory_ledger
-    WHERE server_sequence > ?
-    ORDER BY server_sequence ASC
-    LIMIT ?
-  `).bind(requestedCursor, limit).all();
+  const result = identity.role === 'STAFF'
+    ? await context.env.DB.prepare(`
+        SELECT transaction_id, client_tx_id, transaction_type, cylinder_type_id,
+               source_location_id, destination_location_id, quantity,
+               inventory_state_before, inventory_state_after,
+               server_sequence, server_timestamp, client_timestamp,
+               reason, reference_type, reference_id, attachment_id
+        FROM inventory_ledger
+        WHERE server_sequence > ?
+          AND (source_location_id IN (SELECT id FROM locations WHERE location_type = 'OUTER_GODOWN')
+            OR destination_location_id IN (SELECT id FROM locations WHERE location_type = 'OUTER_GODOWN'))
+        ORDER BY server_sequence ASC
+        LIMIT ?
+      `).bind(requestedCursor, limit).all()
+    : await context.env.DB.prepare(`
+        SELECT transaction_id, client_tx_id, transaction_type, cylinder_type_id,
+               source_location_id, destination_location_id, quantity,
+               inventory_state_before, inventory_state_after,
+               server_sequence, server_timestamp, client_timestamp,
+               reason, reference_type, reference_id, attachment_id
+        FROM inventory_ledger
+        WHERE server_sequence > ?
+        ORDER BY server_sequence ASC
+        LIMIT ?
+      `).bind(requestedCursor, limit).all();
 
   const rows = result.results as Array<{ server_sequence: number }>;
   const nextCursor = rows.length ? rows[rows.length - 1]?.server_sequence : requestedCursor;
@@ -720,10 +748,5 @@ app.post('/api/v1/inventory/transactions/:id/reverse', async context => {
   await context.env.DB.batch(statements);
   return context.json({ reversal_transaction_id: reversalId, reverses: originalId, status: 'POSTED' });
 });
-
-async function resolveRequestIdentity(context: { env: Env; req: { header(name: string): string | undefined } }) {
-  // Device IDs are identifiers, never credentials. Every protected route requires a valid bearer session.
-  return resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-}
 
 export default app;
