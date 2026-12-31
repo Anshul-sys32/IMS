@@ -225,22 +225,7 @@ app.post('/api/v1/plant-consignments/:id/receipt', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity || !hasPermission(identity.role, 'consignments:receive')) return context.json({ error: { code: 'FORBIDDEN', message: 'Receipt reconciliation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   return context.json({ error: { code: 'LEDGER_POSTING_NOT_IMPLEMENTED', message: 'Consignment receipt is disabled until receipt quantities can be posted atomically to the inventory ledger. No stock or consignment status was changed.' } }, 501);
-  /*
-  const parsed = consignmentReceiptSchema.safeParse(await context.req.json().catch(() => null));
-  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid receipt payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
-  const consignmentId = context.req.param('id');
-  const existing = await context.env.DB.prepare(`SELECT expected_filled_quantity FROM plant_consignments WHERE id = ?`).bind(consignmentId).first<{ expected_filled_quantity: number }>();
-  if (!existing) return context.json({ error: { code: 'NOT_FOUND', message: 'Consignment not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
-  const discrepancy = parsed.data.discrepancy_quantity ?? existing.expected_filled_quantity - parsed.data.received_filled_quantity - parsed.data.rejected_damaged_quantity;
-  const status = parsed.data.received_filled_quantity === existing.expected_filled_quantity ? 'RECEIVED' : discrepancy === 0 ? 'RECEIVED' : 'PARTIAL';
-  await context.env.DB.prepare(`
-    UPDATE plant_consignments
-    SET received_filled_quantity = ?, rejected_damaged_quantity = ?,
-        discrepancy_quantity = ?, status = ?, received_at = ?
-    WHERE id = ?
-  `).bind(parsed.data.received_filled_quantity, parsed.data.rejected_damaged_quantity, discrepancy, status, parsed.data.received_at, consignmentId).run();
-  return context.json({ consignment_id: consignmentId, status, discrepancy_quantity: discrepancy });
-  */
+
 });
 
 const truckTripCreateSchema = z.object({
@@ -254,18 +239,7 @@ app.post('/api/v1/truck-trips', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity || !hasPermission(identity.role, 'trips:create')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck trip creation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   return context.json({ error: { code: 'LEDGER_POSTING_NOT_IMPLEMENTED', message: 'Trip dispatch is disabled until loading quantities can be transferred atomically from the godown to the truck ledger location. No trip was created.' } }, 501);
-  /*
-  const parsed = truckTripCreateSchema.safeParse(await context.req.json().catch(() => null));
-  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid truck trip payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
-  const id = crypto.randomUUID();
-  await context.env.DB.prepare(`
-    INSERT INTO truck_trips (
-      id, trip_number, truck_location_id, driver_user_id,
-      vehicle_reference, status, started_at
-    ) VALUES (?, ?, ?, ?, ?, 'IN_PROGRESS', ?)
-  `).bind(id, parsed.data.trip_number, parsed.data.truck_location_id, identity.userId, parsed.data.vehicle_reference ?? null, parsed.data.started_at ?? new Date().toISOString()).run();
-  return context.json({ trip: { id, status: 'IN_PROGRESS', ...parsed.data } }, 201);
-  */
+
 });
 
 app.get('/api/v1/truck-trips', async context => {
@@ -280,39 +254,7 @@ app.post('/api/v1/truck-trips/:id/reconcile', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity || !hasPermission(identity.role, 'trips:reconcile')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck reconciliation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   return context.json({ error: { code: 'LEDGER_POSTING_NOT_IMPLEMENTED', message: 'Trip reconciliation is disabled until all sold, returned, damaged, and missing quantities are posted as atomic ledger movements. No trip or stock was changed.' } }, 501);
-  /*
-  const parsed = truckReconciliationSchema.safeParse(await context.req.json().catch(() => null));
-  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid reconciliation payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
-  const tripId = context.req.param('id');
-  const trip = await context.env.DB.prepare(`SELECT id, status FROM truck_trips WHERE id = ?`).bind(tripId).first<{ id: string; status: string }>();
-  if (!trip) return context.json({ error: { code: 'NOT_FOUND', message: 'Truck trip not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
-  const validation = validateTruckReconciliation({
-    quantityTaken: parsed.data.quantity_taken,
-    quantitySold: parsed.data.quantity_sold,
-    unsoldFilledReturned: parsed.data.unsold_filled_returned,
-    goodEmptyReturned: parsed.data.good_empty_returned,
-    damagedEmptyReturned: parsed.data.damaged_empty_returned,
-    missingUnreturnedEmpty: parsed.data.missing_unreturned_empty
-  });
-  const discrepancyQuantity = validation.discrepancies.filled + validation.discrepancies.emptyExchange;
-  await context.env.DB.prepare(`
-    INSERT INTO truck_trip_inventory (
-      trip_id, cylinder_type_id, quantity_taken, quantity_sold,
-      unsold_filled_returned, good_empty_returned, damaged_empty_returned,
-      missing_unreturned_empty, discrepancy_quantity
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(trip_id, cylinder_type_id) DO UPDATE SET
-      quantity_taken = excluded.quantity_taken,
-      quantity_sold = excluded.quantity_sold,
-      unsold_filled_returned = excluded.unsold_filled_returned,
-      good_empty_returned = excluded.good_empty_returned,
-      damaged_empty_returned = excluded.damaged_empty_returned,
-      missing_unreturned_empty = excluded.missing_unreturned_empty,
-      discrepancy_quantity = excluded.discrepancy_quantity
-  `).bind(tripId, parsed.data.cylinder_type_id, parsed.data.quantity_taken, parsed.data.quantity_sold, parsed.data.unsold_filled_returned, parsed.data.good_empty_returned, parsed.data.damaged_empty_returned, parsed.data.missing_unreturned_empty, discrepancyQuantity).run();
-  await context.env.DB.prepare(`UPDATE truck_trips SET status = ? WHERE id = ?`).bind(validation.valid ? 'CLOSED' : 'AWAITING_RECONCILIATION', tripId).run();
-  return context.json({ trip_id: tripId, valid: validation.valid, discrepancies: validation.discrepancies, discrepancy_quantity: discrepancyQuantity });
-  */
+
 });
 
 app.post('/api/v1/attachments', async context => {
