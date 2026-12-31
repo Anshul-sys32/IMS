@@ -11,8 +11,7 @@ type Balance = {
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8787'
 
 function App() {
-  const [token, setToken] = useState(() => localStorage.getItem('ims_bearer_token') ?? '')
-  const [deviceId, setDeviceId] = useState(() => localStorage.getItem('ims_device_id') ?? '')
+  const [token, setToken] = useState('')
   const [activeView, setActiveView] = useState<'overview' | 'consignments' | 'trips'>('overview')
   const [consignments, setConsignments] = useState<Array<{ id: string; status: string; challan_reference?: string }>>([])
   const [trips, setTrips] = useState<Array<{ id: string; trip_number: string; status: string }>>([])
@@ -36,9 +35,7 @@ function App() {
       setMessage('A bearer session token is required.')
       return
     }
-    localStorage.setItem('ims_bearer_token', token.trim())
-    localStorage.setItem('ims_device_id', deviceId.trim())
-    const headers = { authorization: `Bearer ${token.trim()}`, 'x-device-id': deviceId.trim() }
+    const headers = { authorization: `Bearer ${token.trim()}` }
     try {
       const [balanceResponse, locationResponse] = await Promise.all([
         fetch(`${apiBase}/api/v1/inventory/balances`, { headers }),
@@ -68,7 +65,7 @@ function App() {
       setMessage('A bearer session token is required.')
       return
     }
-    const headers = { authorization: `Bearer ${token.trim()}`, 'x-device-id': deviceId.trim() }
+    const headers = { authorization: `Bearer ${token.trim()}` }
     try {
       const path = view === 'consignments' ? '/api/v1/plant-consignments' : '/api/v1/truck-trips'
       const response = await fetch(`${apiBase}${path}`, { headers })
@@ -85,10 +82,7 @@ function App() {
   }
 
   function logout() {
-    localStorage.removeItem('ims_bearer_token')
-    localStorage.removeItem('ims_device_id')
     setToken('')
-    setDeviceId('')
     setBalances([])
     setLocations([])
     setStatus('Disconnected')
@@ -96,7 +90,7 @@ function App() {
   }
 
   async function createConsignment() {
-    const headers = { 'content-type': 'application/json', authorization: `Bearer ${token.trim()}`, 'x-device-id': deviceId.trim() }
+    const headers = { 'content-type': 'application/json', authorization: `Bearer ${token.trim()}` }
     const response = await fetch(`${apiBase}/api/v1/plant-consignments`, { method: 'POST', headers, body: JSON.stringify({ challan_reference: consignmentChallan || undefined, expected_filled_quantity: Number(consignmentExpected), empty_quantity_dispatched: 0 }) })
     const body = await response.json()
     setMessage(response.ok ? `Consignment ${body.consignment.id} created.` : body.error?.message ?? 'Consignment creation failed.')
@@ -104,7 +98,7 @@ function App() {
   }
 
   async function createTrip() {
-    const headers = { 'content-type': 'application/json', authorization: `Bearer ${token.trim()}`, 'x-device-id': deviceId.trim() }
+    const headers = { 'content-type': 'application/json', authorization: `Bearer ${token.trim()}` }
     const response = await fetch(`${apiBase}/api/v1/truck-trips`, { method: 'POST', headers, body: JSON.stringify({ trip_number: tripNumber, truck_location_id: truckLocationId }) })
     const body = await response.json()
     setMessage(response.ok ? `Truck trip ${body.trip.id} created.` : body.error?.message ?? 'Truck trip creation failed.')
@@ -143,12 +137,6 @@ function App() {
               value={token}
               onChange={event => setToken(event.target.value)}
               placeholder="Paste the short-lived bearer token"
-            />
-            <input
-              id="device"
-              value={deviceId}
-              onChange={event => setDeviceId(event.target.value)}
-              placeholder="Registered device ID"
             />
             <button className="primary" type="button" onClick={loadInventory}>Load inventory</button>
             <button className="secondary" type="button" onClick={logout}>Clear</button>
