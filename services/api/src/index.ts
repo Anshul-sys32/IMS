@@ -79,21 +79,23 @@ app.post('/api/v1/sync/transactions', async context => {
   const results = [];
 
   for (const transaction of parsed.data.transactions) {
-    if (identity.role === 'STAFF') {
-      const locationIds = [transaction.source_location_id, transaction.destination_location_id].filter((value): value is string => Boolean(value));
-      let allowedLocations = true;
-      for (const locationId of locationIds) {
-        const location = await context.env.DB.prepare('SELECT location_type, active FROM locations WHERE id = ?')
-          .bind(locationId).first<{ location_type: string; active: number }>();
-        if (!location || location.active !== 1 || location.location_type !== 'OUTER_GODOWN') {
-          allowedLocations = false;
-          break;
-        }
+    const locationIds = [transaction.source_location_id, transaction.destination_location_id].filter((value): value is string => Boolean(value));
+    let locationError: string | null = null;
+    for (const locationId of locationIds) {
+      const location = await context.env.DB.prepare('SELECT location_type, active FROM locations WHERE id = ?')
+        .bind(locationId).first<{ location_type: string; active: number }>();
+      if (!location || location.active !== 1) {
+        locationError = 'Every inventory movement must reference an active location.';
+        break;
       }
-      if (!allowedLocations || locationIds.length === 0) {
-        results.push({ client_tx_id: transaction.client_tx_id, state: 'REJECTED', code: 'OUTER_GODOWN_SCOPE_ONLY', reason: 'Staff transactions are restricted to active outer-godown locations.' });
-        continue;
+      if (identity.role === 'STAFF' && location.location_type !== 'OUTER_GODOWN') {
+        locationError = 'Staff transactions are restricted to active outer-godown locations.';
+        break;
       }
+    }
+    if (locationError || locationIds.length === 0) {
+      results.push({ client_tx_id: transaction.client_tx_id, state: 'REJECTED', code: identity.role === 'STAFF' ? 'OUTER_GODOWN_SCOPE_ONLY' : 'INVALID_LOCATION', reason: locationError ?? 'At least one valid inventory location is required.' });
+      continue;
     }
     const serverHash = await canonicalPayloadHash(transaction);
     if (transaction.payload_hash !== serverHash) {
