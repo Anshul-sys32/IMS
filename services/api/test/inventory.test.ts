@@ -68,6 +68,29 @@ describe('inventory correctness', () => {
     expect(result).toMatchObject({ state: 'REJECTED', code: 'ID_PAYLOAD_CONFLICT' });
   });
 
+  it('rejects generic adjustment, reversal, and sale submissions', async () => {
+    for (const transaction_type of ['ADJUSTMENT', 'REVERSAL', 'SALE'] as const) {
+      const repo = new InMemoryInventoryRepository();
+      const result = await new InventoryService(repo).submit(base({ transaction_type }), 'device-1');
+      expect(result).toMatchObject({ state: 'REJECTED', code: 'DEDICATED_WORKFLOW_REQUIRED' });
+    }
+  });
+
+  it('requires a destination for transfers and forbids source debits on receipts', async () => {
+    const repo = new InMemoryInventoryRepository();
+    const service = new InventoryService(repo);
+    const missingDestination = await service.submit(base({ destination_location_id: undefined }), 'device-1');
+    expect(missingDestination).toMatchObject({ state: 'REJECTED', code: 'INVALID_STOCK_STATES' });
+    const invalidReceipt = await service.submit(base({
+      client_tx_id: '44444444-4444-4444-8444-444444444444',
+      transaction_type: 'RECEIPT',
+      inventory_state_before: undefined,
+      source_location_id: 'outer',
+      destination_location_id: 'outer'
+    }), 'device-1');
+    expect(invalidReceipt).toMatchObject({ state: 'REJECTED', code: 'INVALID_RECEIPT' });
+  });
+
   it('cannot dispatch more stock than the authoritative balance', async () => {
     const repo = new InMemoryInventoryRepository(); repo.set('outer','14kg-domestic','FILLED_GOOD',3);
     const result = await new InventoryService(repo).submit(base({ quantity: 5 }), 'device-1');
