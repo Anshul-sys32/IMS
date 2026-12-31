@@ -92,10 +92,11 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IMS_API_BASE_URL: ${{ secrets.IMS_API_BASE_URL }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ] || [ -z "$IMS_API_BASE_URL" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Signing secrets are not configured; skipping signed release build."
+            echo "Signing credentials or production API URL are not configured; skipping signed release build."
             exit 0
           fi
           KEYSTORE_PATH="$RUNNER_TEMP/ims-release-key.jks"
@@ -111,6 +112,7 @@ jobs:
           IMS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           IMS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           IMS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IMS_API_BASE_URL: ${{ secrets.IMS_API_BASE_URL }}
         run: ./gradlew assembleRelease --no-daemon
       - name: Verify release APK signature
         if: steps.signing.outputs.enabled == 'true'
@@ -118,6 +120,13 @@ jobs:
           APK="apps/android/app/build/outputs/apk/release/app-release.apk"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
           "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          EXPECTED_CERT="$(keytool -exportcert -keystore "$RUNNER_TEMP/ims-release-key.jks" -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" | sha256sum | awk '{print $1}')"
+          ACTUAL_CERT="$("$SDK_ROOT/build-tools/35.0.0/apksigner" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest/ {print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ "$EXPECTED_CERT" != "$ACTUAL_CERT" ]; then
+            echo "APK certificate does not match the configured keystore."
+            exit 1
+          fi
+          echo "Verified signing certificate SHA-256: $ACTUAL_CERT" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload signed release APK
         if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
