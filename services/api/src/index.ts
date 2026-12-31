@@ -722,10 +722,8 @@ app.post('/api/v1/inventory/transactions/:id/reverse', async context => {
 });
 
 async function resolveRequestIdentity(context: { env: Env; req: { header(name: string): string | undefined } }) {
-  const bearer = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-  if (bearer) return bearer;
-  const deviceId = context.req.header('x-device-id');
-  return deviceId ? resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  // Device IDs are identifiers, never credentials. Every protected route requires a valid bearer session.
+  return resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
 }
 
 export default app;
