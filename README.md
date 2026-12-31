@@ -17,6 +17,12 @@ This repository is an implementation in progress. It is not a claim of regulator
 
 Cloudflare D1 is the authoritative backend inventory store. Clients may queue transactions offline, but pending client entries are never committed inventory until the API validates and atomically acknowledges them.
 
+## License
+
+IMS is proprietary software. All rights are reserved; no public license to use, copy, modify, or redistribute the project is granted. See [LICENSE](LICENSE). Third-party components remain subject to their respective licenses; see [Third-Party Notices](docs/THIRD-PARTY-NOTICES.md).
+
+**Copyright:** Copyright (c) 2026 [Copyright Holder]. All Rights Reserved. Replace this placeholder with the verified legal copyright holder before relying on the notice.
+
 ## Status
 
 Stage A repository and documentation foundation is in progress. The D1 schema, Hono API foundation, and domain invariant implementation are being established next. No UI application is considered implemented at this stage.
