@@ -20,13 +20,43 @@
     </Border>
     <DockPanel Grid.Column="1" Margin="24">
       <TextBlock DockPanel.Dock="Top" Text="Inventory overview" FontSize="28" FontWeight="SemiBold" />
-      <TextBlock DockPanel.Dock="Top" Text="Foundation screen — role-specific operations are not implemented until API authentication is complete." Foreground="#5B6B7A" Margin="0,8,0,16" TextWrapping="Wrap" />
-      <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-        <Border Grid.Column="0" Margin="0,0,8,0" Padding="16" BorderBrush="#D4DEE8" BorderThickness="1"><StackPanel><TextBlock Text="Filled good"/><TextBlock Text="—" FontSize="32"/></StackPanel></Border>
-        <Border Grid.Column="1" Margin="8,0" Padding="16" BorderBrush="#D4DEE8" BorderThickness="1"><StackPanel><TextBlock Text="Empty good"/><TextBlock Text="—" FontSize="32"/></StackPanel></Border>
-        <Border Grid.Column="2" Margin="8,0,0,0" Padding="16" BorderBrush="#D4DEE8" BorderThickness="1"><StackPanel><TextBlock Text="Damaged"/><TextBlock Text="—" FontSize="32"/></StackPanel></Border>
-      </Grid>
+      <StackPanel DockPanel.Dock="Top" Margin="0,12,0,16">
+        <TextBlock Text="Bearer session" FontWeight="SemiBold" Margin="0,0,0,5" />
+        <TextBox Text="{Binding BearerToken, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+        <TextBlock Text="Registered device ID" FontWeight="SemiBold" Margin="0,0,0,5" />
+        <TextBox Text="{Binding DeviceId, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+        <StackPanel Orientation="Horizontal">
+          <Button Content="Load inventory" Width="140" Height="34" Click="LoadInventory_Click" />
+          <TextBlock Text="{Binding Status}" Margin="12,8,0,0" Foreground="#16704A" />
+        </StackPanel>
+        <TextBlock Text="{Binding Message}" Foreground="#5B6B7A" Margin="0,8,0,0" TextWrapping="Wrap" />
+      </StackPanel>
+      <DataGrid ItemsSource="{Binding Balances}" AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="Horizontal">
+        <DataGrid.Columns>
+          <DataGridTextColumn Header="Location" Binding="{Binding LocationId}" Width="*" />
+          <DataGridTextColumn Header="Cylinder type" Binding="{Binding CylinderTypeId}" Width="*" />
+          <DataGridTextColumn Header="State" Binding="{Binding InventoryState}" Width="*" />
+          <DataGridTextColumn Header="Quantity" Binding="{Binding Quantity}" Width="100" />
+        </DataGrid.Columns>
+      </DataGrid>
+      <TabControl Margin="0,12,0,0">
+        <TabItem Header="Consignments">
+          <StackPanel Margin="12">
+            <TextBlock Text="Challan reference" /><TextBox Text="{Binding ChallanReference, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBlock Text="Expected filled quantity" Margin="0,8,0,0" /><TextBox Text="{Binding ExpectedFilledQuantity, UpdateSourceTrigger=PropertyChanged}" />
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,8"><Button Content="Create" Click="CreateConsignment_Click" Width="100" /><Button Content="Refresh" Click="LoadConsignments_Click" Width="100" Margin="8,0,0,0" /></StackPanel>
+            <DataGrid ItemsSource="{Binding Consignments}" AutoGenerateColumns="False" IsReadOnly="True"><DataGrid.Columns><DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="*"/><DataGridTextColumn Header="Challan" Binding="{Binding ChallanReference}" Width="*"/><DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="120"/></DataGrid.Columns></DataGrid>
+          </StackPanel>
+        </TabItem>
+        <TabItem Header="Truck trips">
+          <StackPanel Margin="12">
+            <TextBlock Text="Trip number" /><TextBox Text="{Binding TripNumber, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBlock Text="Truck location ID" Margin="0,8,0,0" /><TextBox Text="{Binding TruckLocationId, UpdateSourceTrigger=PropertyChanged}" />
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,8"><Button Content="Create" Click="CreateTrip_Click" Width="100" /><Button Content="Refresh" Click="LoadTrips_Click" Width="100" Margin="8,0,0,0" /></StackPanel>
+            <DataGrid ItemsSource="{Binding TruckTrips}" AutoGenerateColumns="False" IsReadOnly="True"><DataGrid.Columns><DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="*"/><DataGridTextColumn Header="Trip number" Binding="{Binding TripNumber}" Width="*"/><DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="160"/></DataGrid.Columns></DataGrid>
+          </StackPanel>
+        </TabItem>
+      </TabControl>
     </DockPanel>
   </Grid>
 </Window>

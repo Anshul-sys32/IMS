@@ -68,3 +68,7 @@ Copy `.env.example` files to local environment files only as needed. Never commi
 - [API conventions](docs/API.md)
 - [Implementation progress](docs/PROGRESS.md)
 - [Roadmap](docs/ROADMAP.md)
+
+## CI and platform builds
+
+GitHub Actions runs backend checks on Ubuntu, the React build on Ubuntu, Android on Ubuntu with Java 21 and Android 36, and WPF on `windows-latest` with .NET 10.0.x. The WPF job uploads the Release build as an artifact. Windows WPF is therefore built in CI without requiring a Windows SDK on the local Linux development machine.

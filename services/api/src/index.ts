@@ -4,7 +4,10 @@ import {
   consignmentCreateSchema,
   consignmentReceiptSchema,
   truckReconciliationSchema,
-  attachmentMetadataSchema
+  attachmentMetadataSchema,
+  stockCountSchema,
+  stockAdjustmentSchema,
+  reversalSchema
 } from '../../../packages/api-contracts/src/index.js';
 import { D1InventoryRepository } from './d1-inventory.js';
 import { canonicalPayloadHash, InventoryService, validateTruckReconciliation } from './inventory.js';
@@ -15,13 +18,27 @@ interface Env {
   DB: D1Database;
   ATTACHMENTS: R2Bucket;
   ENVIRONMENT: string;
+  CORS_ALLOWED_ORIGINS?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
 
 app.use('*', async (context, next) => {
-  const requestId = context.req.header('x-request-id') ?? crypto.randomUUID();
-  context.header('x-request-id', requestId);
+  context.header('x-content-type-options', 'nosniff');
+  context.header('referrer-policy', 'no-referrer');
+  context.header('x-frame-options', 'DENY');
+  const origin = context.req.header('origin');
+  const allowed = (context.env.CORS_ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean);
+  if (origin && allowed.includes(origin)) {
+    context.header('access-control-allow-origin', origin);
+    context.header('vary', 'Origin');
+  }
+  if (context.req.method === 'OPTIONS') {
+    context.header('access-control-allow-methods', 'GET,POST,PATCH,PUT,DELETE,OPTIONS');
+    context.header('access-control-allow-headers', 'Authorization,Content-Type,X-Device-Id,X-Request-Id');
+    context.header('access-control-max-age', '600');
+    return context.body(null, 204);
+  }
   await next();
 });
 
@@ -544,5 +561,143 @@ app.post('/api/v1/auth/verify', async context => {
   ]);
   return context.json({ access_token: token, token_type: 'Bearer', expires_at: expiresAt });
 });
+
+app.post('/api/v1/devices/:id/revoke', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity || !hasPermission(identity.role, 'devices:manage')) {
+    return context.json({ error: { code: 'FORBIDDEN', message: 'Device revocation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  }
+  const deviceId = context.req.param('id');
+  const device = await context.env.DB.prepare(`SELECT id, status FROM devices WHERE id = ?`).bind(deviceId).first<{ id: string; status: string }>();
+  if (!device) return context.json({ error: { code: 'NOT_FOUND', message: 'Device not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
+
+  const now = new Date().toISOString();
+  await context.env.DB.batch([
+    context.env.DB.prepare(`UPDATE devices SET status = 'REVOKED', revoked_at = ? WHERE id = ?`).bind(now, deviceId),
+    context.env.DB.prepare(`UPDATE auth_sessions SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL`).bind(now, deviceId),
+    context.env.DB.prepare(`UPDATE auth_challenges SET consumed_at = COALESCE(consumed_at, ?) WHERE device_id = ? AND consumed_at IS NULL`).bind(now, deviceId),
+    context.env.DB.prepare(`INSERT INTO audit_logs (id, actor_user_id, device_id, action, entity_type, entity_id, request_id, outcome) VALUES (?, ?, ?, 'DEVICE_REVOKED', 'device', ?, ?, 'ACCEPTED')`).bind(crypto.randomUUID(), identity.userId, identity.deviceId, deviceId, context.res.headers.get('x-request-id'))
+  ]);
+  return context.json({ device_id: deviceId, status: 'REVOKED' });
+});
+
+app.post('/api/v1/auth/revoke', async context => {
+  const authorization = context.req.header('authorization');
+  const identity = await resolveBearerIdentity(context.env.DB, authorization);
+  if (!identity || !authorization?.startsWith('Bearer ')) {
+    return context.json({ error: { code: 'UNAUTHENTICATED', message: 'A valid bearer session is required.', request_id: context.res.headers.get('x-request-id') } }, 401);
+  }
+  const token = authorization.slice('Bearer '.length).trim();
+  const tokenHash = await sha256Hex(token);
+  const now = new Date().toISOString();
+  await context.env.DB.prepare(`UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL`).bind(now, tokenHash).run();
+  return context.json({ status: 'REVOKED' });
+});
+
+app.post('/api/v1/devices/:id/rotate-key', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity) return context.json({ error: { code: 'UNAUTHENTICATED', message: 'A valid bearer session is required.', request_id: context.res.headers.get('x-request-id') } }, 401);
+  const deviceId = context.req.param('id');
+  if (identity.deviceId !== deviceId) return context.json({ error: { code: 'FORBIDDEN', message: 'A device may only rotate its own key.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const parsed = z.object({ public_key: z.string().min(20).max(10000) }).safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'A P-256 public JWK is required.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  try { parseP256PublicJwk(parsed.data.public_key); } catch {
+    return context.json({ error: { code: 'INVALID_PUBLIC_KEY', message: 'Only P-256 public EC keys are accepted.', request_id: context.res.headers.get('x-request-id') } }, 400);
+  }
+  const now = new Date().toISOString();
+  await context.env.DB.batch([
+    context.env.DB.prepare(`UPDATE devices SET public_key = ? WHERE id = ?`).bind(parsed.data.public_key, deviceId),
+    context.env.DB.prepare(`UPDATE auth_sessions SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL`).bind(now, deviceId),
+    context.env.DB.prepare(`INSERT INTO audit_logs (id, actor_user_id, device_id, action, entity_type, entity_id, request_id, outcome) VALUES (?, ?, ?, 'DEVICE_KEY_ROTATED', 'device', ?, ?, 'ACCEPTED')`).bind(crypto.randomUUID(), identity.userId, deviceId, deviceId, context.res.headers.get('x-request-id'))
+  ]);
+  return context.json({ device_id: deviceId, status: 'KEY_ROTATED' });
+});
+
+app.post('/api/v1/stock-counts', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity || !hasPermission(identity.role, 'inventory:adjust')) return context.json({ error: { code: 'FORBIDDEN', message: 'Stock counts are not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const parsed = stockCountSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid stock count payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const balance = await context.env.DB.prepare(`SELECT quantity FROM inventory_balances WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = ?`).bind(parsed.data.location_id, parsed.data.cylinder_type_id, parsed.data.inventory_state).first<{ quantity: number }>();
+  const systemQuantity = balance?.quantity ?? 0;
+  const variance = parsed.data.counted_quantity - systemQuantity;
+  const id = crypto.randomUUID();
+  await context.env.DB.prepare(`
+    INSERT INTO physical_stock_counts (
+      id, location_id, cylinder_type_id, inventory_state,
+      counted_quantity, system_quantity, variance_quantity,
+      counted_by, counted_at, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+  `).bind(id, parsed.data.location_id, parsed.data.cylinder_type_id, parsed.data.inventory_state, parsed.data.counted_quantity, systemQuantity, variance, identity.userId, parsed.data.counted_at).run();
+  await context.env.DB.prepare(`INSERT INTO audit_logs (id, actor_user_id, device_id, action, entity_type, entity_id, request_id, outcome, details_json) VALUES (?, ?, ?, 'STOCK_COUNT_RECORDED', 'physical_stock_count', ?, ?, 'ACCEPTED', ?)`).bind(crypto.randomUUID(), identity.userId, identity.deviceId, id, context.res.headers.get('x-request-id'), JSON.stringify({ variance_quantity: variance })).run();
+  return context.json({ stock_count: { id, system_quantity: systemQuantity, counted_quantity: parsed.data.counted_quantity, variance_quantity: variance, status: 'PENDING' } }, 201);
+});
+
+app.post('/api/v1/stock-adjustments', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity || !hasPermission(identity.role, 'inventory:adjust')) return context.json({ error: { code: 'FORBIDDEN', message: 'Stock adjustments are not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const parsed = stockAdjustmentSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid stock adjustment payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const id = crypto.randomUUID();
+  await context.env.DB.prepare(`
+    INSERT INTO stock_adjustments (
+      id, physical_count_id, location_id, cylinder_type_id,
+      inventory_state, adjustment_quantity, reason, status, requested_by
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+  `).bind(id, parsed.data.physical_count_id ?? null, parsed.data.location_id, parsed.data.cylinder_type_id, parsed.data.inventory_state, parsed.data.adjustment_quantity, parsed.data.reason, identity.userId).run();
+  return context.json({ stock_adjustment: { id, status: 'PENDING', ...parsed.data } }, 201);
+});
+
+app.post('/api/v1/stock-adjustments/:id/approve', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity || !hasPermission(identity.role, 'inventory:approve')) return context.json({ error: { code: 'FORBIDDEN', message: 'Adjustment approval is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const id = context.req.param('id');
+  const adjustment = await context.env.DB.prepare(`SELECT * FROM stock_adjustments WHERE id = ? AND status = 'PENDING'`).bind(id).first<{ location_id: string; cylinder_type_id: string; inventory_state: string; adjustment_quantity: number; reason: string }>();
+  if (!adjustment) return context.json({ error: { code: 'NOT_FOUND', message: 'Pending stock adjustment not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
+
+  const now = new Date().toISOString();
+  const transactionId = crypto.randomUUID();
+  if (adjustment.adjustment_quantity > 0) {
+    await context.env.DB.batch([
+      context.env.DB.prepare(`INSERT INTO inventory_balances (location_id, cylinder_type_id, inventory_state, quantity, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(location_id, cylinder_type_id, inventory_state) DO UPDATE SET quantity = quantity + ?, updated_at = ?`).bind(adjustment.location_id, adjustment.cylinder_type_id, adjustment.inventory_state, adjustment.adjustment_quantity, now, adjustment.adjustment_quantity, now),
+      context.env.DB.prepare(`INSERT INTO inventory_ledger (transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id, inventory_state_before, inventory_state_after, destination_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, reason) VALUES (?, ?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(transactionId, crypto.randomUUID(), await sha256Hex(id + ':' + transactionId), adjustment.cylinder_type_id, adjustment.inventory_state, adjustment.inventory_state, adjustment.location_id, adjustment.adjustment_quantity, identity.userId, identity.deviceId, now, now, adjustment.reason),
+      context.env.DB.prepare(`UPDATE stock_adjustments SET status = 'POSTED', approved_by = ?, posted_transaction_id = ? WHERE id = ?`).bind(identity.userId, transactionId, id)
+    ]);
+  } else {
+    const quantity = Math.abs(adjustment.adjustment_quantity);
+    await context.env.DB.batch([
+      context.env.DB.prepare(`UPDATE inventory_balances SET quantity = quantity - ?, updated_at = ? WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = ? AND quantity >= ?`).bind(quantity, now, adjustment.location_id, adjustment.cylinder_type_id, adjustment.inventory_state, quantity),
+      context.env.DB.prepare(`INSERT INTO inventory_ledger (transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id, inventory_state_before, inventory_state_after, source_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, reason) SELECT ?, ?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT changes()) = 1`).bind(transactionId, crypto.randomUUID(), await sha256Hex(id + ':' + transactionId), adjustment.cylinder_type_id, adjustment.inventory_state, adjustment.inventory_state, adjustment.location_id, quantity, identity.userId, identity.deviceId, now, now, adjustment.reason),
+      context.env.DB.prepare(`UPDATE stock_adjustments SET status = 'POSTED', approved_by = ?, posted_transaction_id = ? WHERE id = ? AND EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ?)`).bind(identity.userId, transactionId, id, transactionId)
+    ]);
+  }
+  return context.json({ stock_adjustment_id: id, status: 'POSTED', transaction_id: transactionId });
+});
+
+app.post('/api/v1/inventory/transactions/:id/reverse', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity || !hasPermission(identity.role, 'inventory:approve')) return context.json({ error: { code: 'FORBIDDEN', message: 'Reversal approval is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const parsed = reversalSchema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid reversal payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const originalId = context.req.param('id');
+  if (originalId !== parsed.data.transaction_id) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Transaction ID mismatch.', request_id: context.res.headers.get('x-request-id') } }, 400);
+  const original = await context.env.DB.prepare(`SELECT * FROM inventory_ledger WHERE transaction_id = ?`).bind(originalId).first<{ cylinder_type_id: string; source_location_id: string | null; destination_location_id: string | null; quantity: number; inventory_state_before: string | null; inventory_state_after: string | null }>();
+  if (!original) return context.json({ error: { code: 'NOT_FOUND', message: 'Inventory transaction not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
+  const reversalId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const statements: D1PreparedStatement[] = [];
+  if (original.source_location_id) statements.push(context.env.DB.prepare(`UPDATE inventory_balances SET quantity = quantity + ?, updated_at = ? WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = ?`).bind(original.quantity, now, original.source_location_id, original.cylinder_type_id, original.inventory_state_before));
+  if (original.destination_location_id) statements.push(context.env.DB.prepare(`UPDATE inventory_balances SET quantity = quantity - ?, updated_at = ? WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = ? AND quantity >= ?`).bind(original.quantity, now, original.destination_location_id, original.cylinder_type_id, original.inventory_state_after, original.quantity));
+  statements.push(context.env.DB.prepare(`INSERT INTO inventory_ledger (transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id, inventory_state_before, inventory_state_after, source_location_id, destination_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, reason, reversal_of_transaction_id) SELECT ?, ?, ?, 'REVERSAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT changes()) = 1`).bind(reversalId, crypto.randomUUID(), await sha256Hex(originalId + ':' + reversalId), original.cylinder_type_id, original.inventory_state_after, original.inventory_state_before, original.destination_location_id, original.source_location_id, original.quantity, identity.userId, identity.deviceId, now, now, parsed.data.reason, originalId));
+  await context.env.DB.batch(statements);
+  return context.json({ reversal_transaction_id: reversalId, reverses: originalId, status: 'POSTED' });
+});
+
+async function resolveRequestIdentity(context: { env: Env; req: { header(name: string): string | undefined } }) {
+  const bearer = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (bearer) return bearer;
+  const deviceId = context.req.header('x-device-id');
+  return deviceId ? resolveTrustedIdentity(context.env.DB, deviceId) : null;
+}
 
 export default app;

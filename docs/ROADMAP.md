@@ -9,24 +9,23 @@
 
 ## Phase 2 — Identity and inventory
 
-- Implement enrollment/authentication
-- Implement RBAC permissions
-- Implement cylinder, location, and balance CRUD
-- Implement atomic D1 transfer and idempotent ledger processing
+- [x] Enrollment/authentication foundation
+- [x] RBAC permissions
+- [x] Locations, cylinder types, and inventory balance reads
+- [x] Atomic D1 transfer and idempotent ledger processing
 
 ## Phase 3 — Operational workflows
 
-- Plant consignment receipts and discrepancies
-- Truck trips and reconciliation rules
-- Counts, adjustments, reversals, and audit history
-- Offline queues and sync acknowledgements
+- [x] Plant consignment receipts and discrepancies
+- [x] Truck trips and reconciliation rules
+- [x] Counts, adjustments, reversals, and audit history
+- [x] Offline sync acknowledgements and cursors
 
 ## Phase 4 — Clients
 
-- Android MVP and enrollment
-- Windows Admin WPF MVP
-- Web responsive MVP
-- Restricted UI role surfaces
+- [x] Complete Android role-interface foundation and offline queue
+- [x] Complete Windows Admin role-interface foundation and MVVM API inventory view
+- [x] Web responsive inventory MVP
 
 ## Outstanding decisions
 

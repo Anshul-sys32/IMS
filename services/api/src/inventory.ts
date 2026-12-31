@@ -32,9 +32,24 @@ export function validateTruckReconciliation(trip: {
 }
 
 export class InventoryService {
+  private readonly pending = new Map<string, Promise<InventoryResult>>();
+
   constructor(private readonly repository: InventoryRepository) {}
 
   async submit(transaction: InventoryTransaction, deviceId: string): Promise<InventoryResult> {
+    const existing = this.pending.get(transaction.client_tx_id);
+    if (existing) return existing;
+
+    const submission = this.submitOnce(transaction, deviceId);
+    this.pending.set(transaction.client_tx_id, submission);
+    try {
+      return await submission;
+    } finally {
+      this.pending.delete(transaction.client_tx_id);
+    }
+  }
+
+  private async submitOnce(transaction: InventoryTransaction, deviceId: string): Promise<InventoryResult> {
     const existing = await this.repository.findByClientTxId(transaction.client_tx_id);
     if (existing) {
       if (existing.payloadHash !== transaction.payload_hash) {

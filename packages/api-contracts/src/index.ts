@@ -62,3 +62,25 @@ export const attachmentMetadataSchema = z.object({
   content_type: z.string().min(1).max(255).optional(),
   sha256: z.string().regex(/^[a-f0-9]{64}$/).optional()
 });
+
+export const stockCountSchema = z.object({
+  location_id: z.string().min(1),
+  cylinder_type_id: z.string().min(1),
+  inventory_state: inventoryStateSchema,
+  counted_quantity: z.number().int().nonnegative(),
+  counted_at: z.string().datetime()
+});
+
+export const stockAdjustmentSchema = z.object({
+  physical_count_id: z.string().min(1).optional(),
+  location_id: z.string().min(1),
+  cylinder_type_id: z.string().min(1),
+  inventory_state: inventoryStateSchema,
+  adjustment_quantity: z.number().int().refine(value => value !== 0, 'Adjustment quantity must be non-zero'),
+  reason: z.string().min(1).max(1000)
+});
+
+export const reversalSchema = z.object({
+  transaction_id: z.string().min(1),
+  reason: z.string().min(1).max(1000)
+});

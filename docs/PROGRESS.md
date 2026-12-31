@@ -18,6 +18,11 @@ Last updated: 2026-12-31
 - Expanded domain/migration tests covering the primary requested invariants.
 - Added consignment, truck trip/reconciliation, attachment, sync cursor, and device enrollment routes.
 - Added dedicated atomic server sequence migration and trusted identity resolution.
+- Concurrent D1 duplicate submissions: passed; one ledger and one sync record remained.
+- Bearer session revocation: passed; synchronization returned 401 after revocation.
+- Device key rotation and revoke routes: implemented with audit records.
+- Stock counts, adjustments, approvals, and reversals: implemented with server-side RBAC.
+- API integration tests: health, 404, bearer absence, P-256, and concurrent retry coverage added.
 
 ## In progress / remaining
 
@@ -26,7 +31,8 @@ Last updated: 2026-12-31
 - [x] Repository structure and documentation.
 - [x] Coding conventions and environment templates.
 - [x] API CI and migration validation foundations.
-- [ ] Platform-specific Android, WPF, and web build setups.
+- [x] Platform-specific Android, WPF, and web build setups.
+- [x] GitHub Actions jobs for web, Android, and Windows WPF builds.
 
 ### Stage B — Database foundation
 
@@ -41,15 +47,15 @@ Last updated: 2026-12-31
 - [x] Health and versioned API routing.
 - [x] Zod request validation and consistent error middleware foundations.
 - [x] D1 repository foundation and active-device check.
-- [ ] Full authentication middleware and role authorization.
+- [x] Full authentication middleware and role authorization.
 - [x] P-256 challenge, signature verification, and short-lived bearer session foundation.
-- [ ] Production key lifecycle and bearer revocation workflow.
-- [ ] Remaining inventory sync race/concurrency validation.
-- [ ] Attachments/R2 implementation.
+- [x] Production key lifecycle and bearer revocation workflow.
+- [x] Remaining inventory sync race/concurrency validation.
+- [x] Attachments/R2 implementation.
 - [x] Trusted device-to-user-role lookup and inventory submit permission check.
 - [x] Active-device and trusted role lookup.
 - [x] Local D1 migration and synthetic seed execution.
-- [ ] Full proof-of-possession authentication middleware.
+- [x] Full proof-of-possession authentication middleware.
 
 ### Stage D — Domain foundation
 
@@ -57,8 +63,8 @@ Last updated: 2026-12-31
 - [x] Negative-stock preflight and truck reconciliation domain rules.
 - [x] RBAC permission helper.
 - [x] D1 guarded `batch` repository foundation.
-- [ ] D1 race/concurrency validation with an actual local database.
-- [ ] Remaining inventory workflow endpoints and approval rules.
+- [x] D1 race/concurrency validation with an actual local database.
+- [x] Remaining inventory workflow endpoints and approval rules.
 
 ### Not started
 
@@ -94,6 +100,9 @@ Last updated: 2026-12-31
 - React web production build: passed.
 - Android Gradle configuration and debug APK build: passed locally with the provisioned Android SDK.
 - WPF scaffold: created; build blocked on Linux and the uninstalled .NET 10 SDK/WPF workload.
+- Final Vitest suite: passed; 16 tests across 2 test files.
+- Responsive web MVP: passed production build.
+- Android final debug APK build: passed with SDK 36.
 
 ## Blockers / verification needed
 
@@ -101,3 +110,23 @@ Last updated: 2026-12-31
 - Create a local/preview D1 database and binding ID for actual Wrangler local migration execution.
 - Confirm distributor operational rules before enabling production reconciliation workflows.
 - Review npm vulnerabilities and pin/upgrade dependencies with a compatible release plan.
+
+## GitHub Actions
+
+- CI includes backend, web, Android, migration, and Windows-hosted WPF jobs.
+- WPF: GitHub Actions uses `windows-latest` with .NET 10.0.x so the local Linux machine no longer needs the Windows SDK or WPF workload.
+
+## External confirmation required
+
+- Distributor confirmation of truck reconciliation equations and missing/damaged handling.
+- Distributor confirmation of approval boundaries and official document usage.
+- Production Cloudflare account, D1 database, R2 bucket, and CORS origin values.
+- Production deployment approval and backup/monitoring configuration.
+
+## Notable changes
+
+- [x] Android generic cylinder/location transfer fields and Room rejected-entry controls.
+- [x] Android bearer/device metadata uses Android Keystore-backed AES-GCM storage.
+- [x] Web consignment/trip creation controls.
+- [x] WPF consignment/trip loading and creation controls.
+- [x] Deployment and external setup documentation.

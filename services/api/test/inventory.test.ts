@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import { canonicalPayloadHash, InventoryService, validateTruckReconciliation, type InventoryRepository } from '../src/inventory.js';
 import type { InventoryTransaction } from '../../../packages/api-contracts/src/index.js';
-import { hasPermission, isRole, parseP256PublicJwk } from '../src/auth.js';
+import { hasPermission, isRole, parseP256PublicJwk, verifyP256Signature } from '../src/auth.js';
 
 class InMemoryInventoryRepository implements InventoryRepository {
   balances = new Map<string, number>();
@@ -129,5 +129,27 @@ describe('inventory correctness', () => {
     const sql = await fs.readFile(new URL('../../../database/migrations/0001_initial_schema.sql', import.meta.url), 'utf8');
     expect(sql).toContain('BEFORE UPDATE ON inventory_ledger');
     expect(sql).toContain('BEFORE DELETE ON inventory_ledger');
+  });
+
+  it('verifies a P-256 challenge signature', async () => {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    if (!('publicKey' in pair)) throw new Error('P-256 key pair was not generated');
+    const publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+    const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, new TextEncoder().encode('device-challenge'));
+    const signatureBase64Url = Buffer.from(signature).toString('base64url');
+    expect(await verifyP256Signature(JSON.stringify(publicJwk), 'device-challenge', signatureBase64Url)).toBe(true);
+  });
+
+  it('does not double-apply concurrent duplicate submissions', async () => {
+    const repo = new InMemoryInventoryRepository();
+    repo.set('outer','14kg-domestic','FILLED_GOOD',10);
+    const service = new InventoryService(repo);
+    const transaction = base({ quantity: 4, client_tx_id: '33333333-3333-4333-8333-333333333333' });
+    const results = await Promise.all([
+      service.submit(transaction, 'device-1'),
+      service.submit(transaction, 'device-1')
+    ]);
+    expect(results.every(result => result.state === 'ACCEPTED')).toBe(true);
+    expect(repo.acceptedCount).toBe(1);
   });
 });
