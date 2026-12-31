@@ -51,30 +51,6 @@ export async function resolveBearerIdentity(db: D1Database, authorizationHeader:
   return { deviceId: session.device_id, userId: session.user_id, role: session.role_name };
 }
 
-export async function resolveTrustedIdentity(db: D1Database, deviceId: string): Promise<TrustedIdentity | null> {
-  const row = await db.prepare(`
-    SELECT d.id AS device_id, d.status AS device_status,
-           u.id AS user_id, u.status AS user_status,
-           r.name AS role_name
-    FROM devices d
-    JOIN users u ON u.id = d.user_id
-    JOIN roles r ON r.id = u.role_id
-    WHERE d.id = ?
-  `).bind(deviceId).first<{
-    device_id: string;
-    device_status: string;
-    user_id: string;
-    user_status: string;
-    role_name: string;
-  }>();
-
-  if (!row || row.device_status !== 'ACTIVE' || row.user_status !== 'ACTIVE' || !isRole(row.role_name)) {
-    return null;
-  }
-
-  return { deviceId: row.device_id, userId: row.user_id, role: row.role_name };
-}
-
 export function parseP256PublicJwk(publicKeyJson: string): JsonWebKey {
   let jwk: JsonWebKey;
   try {
