@@ -31,7 +31,7 @@ export async function resolveBearerIdentity(db: D1Database, authorizationHeader:
            d.status AS device_status, u.status AS user_status,
            r.name AS role_name
     FROM auth_sessions s
-    JOIN devices d ON d.id = s.device_id
+    JOIN devices d ON d.id = s.device_id AND d.user_id = s.user_id
     JOIN users u ON u.id = s.user_id
     JOIN roles r ON r.id = u.role_id
     WHERE s.token_hash = ?
