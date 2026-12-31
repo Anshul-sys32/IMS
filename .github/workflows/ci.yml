@@ -116,6 +116,9 @@ jobs:
         run: ./gradlew assembleRelease --no-daemon
       - name: Verify release APK signature
         if: steps.signing.outputs.enabled == 'true'
+        env:
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           APK="apps/android/app/build/outputs/apk/release/app-release.apk"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
