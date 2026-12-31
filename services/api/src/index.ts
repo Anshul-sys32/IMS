@@ -16,6 +16,7 @@ interface Env {
   ATTACHMENTS: R2Bucket;
   ENVIRONMENT: string;
   CORS_ALLOWED_ORIGINS?: string;
+  ATTACHMENTS_BUCKET_NAME?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -277,23 +278,45 @@ app.post('/api/v1/attachments', async context => {
     return context.json({ error: { code: 'ATTACHMENT_TOO_LARGE', message: 'Attachments are limited to 10 MiB.', request_id: context.res.headers.get('x-request-id') } }, 413);
   }
 
+  const allowedTypes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
+  if (!allowedTypes.has(uploadedFile.type)) {
+    return context.json({ error: { code: 'UNSUPPORTED_ATTACHMENT_TYPE', message: 'Only PDF, JPEG, PNG, and WebP attachments are accepted.', request_id: context.res.headers.get('x-request-id') } }, 415);
+  }
+
   const id = crypto.randomUUID();
   const safeName = uploadedFile.name.replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 255);
   const storageKey = `attachments/${id}/${safeName}`;
   const bytes = await uploadedFile.arrayBuffer();
+  const view = new Uint8Array(bytes);
+  const startsWith = (...signature: number[]) => signature.every((value, index) => view[index] === value);
+  const validSignature =
+    (uploadedFile.type === 'application/pdf' && new TextDecoder().decode(view.slice(0, 5)) === '%PDF-') ||
+    (uploadedFile.type === 'image/png' && startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) ||
+    (uploadedFile.type === 'image/jpeg' && startsWith(0xff, 0xd8, 0xff)) ||
+    (uploadedFile.type === 'image/webp' && new TextDecoder().decode(view.slice(0, 4)) === 'RIFF' && new TextDecoder().decode(view.slice(8, 12)) === 'WEBP');
+  if (!validSignature) {
+    return context.json({ error: { code: 'ATTACHMENT_SIGNATURE_MISMATCH', message: 'The file content does not match its declared media type.', request_id: context.res.headers.get('x-request-id') } }, 415);
+  }
+
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   const sha256 = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  const bucketName = context.env.ATTACHMENTS_BUCKET_NAME ?? 'ims-attachments-local';
 
   await context.env.ATTACHMENTS.put(storageKey, bytes, {
-    httpMetadata: { contentType: uploadedFile.type || 'application/octet-stream' }
+    httpMetadata: { contentType: uploadedFile.type }
   });
 
-  await context.env.DB.prepare(`
-    INSERT INTO attachments (
-      id, storage_key, storage_bucket, file_name, content_type,
-      byte_size, sha256, uploaded_by
-    ) VALUES (?, ?, 'ims-attachments-local', ?, ?, ?, ?, ?)
-  `).bind(id, storageKey, safeName, uploadedFile.type || 'application/octet-stream', uploadedFile.size, sha256, identity.userId).run();
+  try {
+    await context.env.DB.prepare(`
+      INSERT INTO attachments (
+        id, storage_key, storage_bucket, file_name, content_type,
+        byte_size, sha256, uploaded_by
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(id, storageKey, bucketName, safeName, uploadedFile.type, uploadedFile.size, sha256, identity.userId).run();
+  } catch (error) {
+    await context.env.ATTACHMENTS.delete(storageKey);
+    throw error;
+  }
 
   return context.json({ attachment: { id, storage_key: storageKey, file_name: safeName, content_type: uploadedFile.type || 'application/octet-stream', byte_size: uploadedFile.size, sha256 } }, 201);
 });
