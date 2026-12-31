@@ -23,6 +23,24 @@ describe('API foundation', () => {
     expect(await response.json()).toMatchObject({ error: { code: 'NOT_FOUND' } });
   });
 
+  it('does not accept a device ID header as authentication', async () => {
+    const protectedPaths = [
+      '/api/v1/locations',
+      '/api/v1/cylinder-types',
+      '/api/v1/inventory/balances',
+      '/api/v1/plant-consignments',
+      '/api/v1/truck-trips',
+      '/api/v1/sync/cursor',
+      '/api/v1/sync/transactions'
+    ];
+    for (const path of protectedPaths) {
+      const response = await app.request(path, {
+        headers: { 'x-device-id': 'known-active-device-id' }
+      }, env);
+      expect([401, 403]).toContain(response.status);
+    }
+  });
+
   it('rejects synchronization without a bearer session', async () => {
     const response = await app.request('/api/v1/sync/transactions', {
       method: 'POST',
