@@ -10,7 +10,7 @@ namespace IMS.WindowsAdmin;
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
-    private readonly string _apiBaseUrl = (Environment.GetEnvironmentVariable("IMS_API_BASE_URL") ?? "http://127.0.0.1:8787").TrimEnd("/");
+    private readonly string _apiBaseUrl = (Environment.GetEnvironmentVariable("IMS_API_BASE_URL") ?? "http://127.0.0.1:8787").TrimEnd('/');
     private string _bearerToken = string.Empty;
     private string _status = "Disconnected";
     private string _message = "Enter an authorized short-lived bearer session. Configure IMS_API_BASE_URL for the target API.";
