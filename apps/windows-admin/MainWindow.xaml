@@ -23,8 +23,6 @@
       <StackPanel DockPanel.Dock="Top" Margin="0,12,0,16">
         <TextBlock Text="Bearer session" FontWeight="SemiBold" Margin="0,0,0,5" />
         <TextBox Text="{Binding BearerToken, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
-        <TextBlock Text="Registered device ID" FontWeight="SemiBold" Margin="0,0,0,5" />
-        <TextBox Text="{Binding DeviceId, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
         <StackPanel Orientation="Horizontal">
           <Button Content="Load inventory" Width="140" Height="34" Click="LoadInventory_Click" />
           <TextBlock Text="{Binding Status}" Margin="12,8,0,0" Foreground="#16704A" />
