@@ -10,6 +10,22 @@ No production resources are created or deployed by this repository foundation.
 4. Set `ENVIRONMENT=production` and exact web CORS origins as deployment variables.
 5. Run migrations only against the intended database after backup verification.
 
+## Client build configuration
+
+- Windows Admin: set `IMS_API_BASE_URL` to the HTTPS Worker URL in the Windows process environment.
+- Web: set `VITE_API_BASE_URL` at build time.
+- Android debug: uses `http://10.0.2.2:8787` for the local Android emulator.
+- Android release: requires `IMS_API_BASE_URL` to be a production HTTPS Worker URL. A release build fails closed if it is missing or not HTTPS; it must never ship with the emulator URL.
+
+For a signed Android release, configure these repository Actions secrets:
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+- `IMS_API_BASE_URL` (production HTTPS Worker URL)
+
+The workflow verifies the APK signature and compares its signer certificate SHA-256 fingerprint with the certificate exported from the configured keystore before uploading the signed artifact.
+
 ## GitHub Actions
 
 The CI workflow runs:
@@ -17,6 +33,7 @@ The CI workflow runs:
 - Backend migration, type-check, lint, and tests on Ubuntu.
 - React production build on Ubuntu.
 - Android debug APK build with Android SDK 36.
+- Signed Android release build only when the signing secrets and production HTTPS API URL are configured.
 - WPF Release build on Windows with .NET 10.
 
 Production deployment is intentionally not enabled. Add deployment credentials only through GitHub Actions secrets after infrastructure and operational approval.
