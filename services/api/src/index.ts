@@ -11,7 +11,7 @@ import {
 } from '../../../packages/api-contracts/src/index.js';
 import { D1InventoryRepository } from './d1-inventory.js';
 import { canonicalPayloadHash, InventoryService, validateTruckReconciliation } from './inventory.js';
-import { hasPermission, parseP256PublicJwk, resolveBearerIdentity, resolveTrustedIdentity, sha256Hex, verifyP256Signature, type Role } from './auth.js';
+import { hasPermission, parseP256PublicJwk, resolveBearerIdentity, sha256Hex, verifyP256Signature, type Role } from './auth.js';
 import { z } from 'zod';
 
 interface Env {
@@ -57,6 +57,12 @@ app.post('/api/v1/sync/transactions', async context => {
     }, 401);
   }
   const deviceId = identity.deviceId;
+  if (!hasPermission(identity.role, 'inventory:submit')) {
+    return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory submission is not permitted for this role.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  }
+  if (identity.role === 'DRIVER') {
+    return context.json({ error: { code: 'TRIP_WORKFLOW_REQUIRED', message: 'Driver inventory movements must be submitted through an assigned-trip workflow. Generic transfers are disabled.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  }
 
   const parsed = syncBatchSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) {
@@ -75,6 +81,22 @@ app.post('/api/v1/sync/transactions', async context => {
   const results = [];
 
   for (const transaction of parsed.data.transactions) {
+    if (identity.role === 'STAFF') {
+      const locationIds = [transaction.source_location_id, transaction.destination_location_id].filter((value): value is string => Boolean(value));
+      let allowedLocations = true;
+      for (const locationId of locationIds) {
+        const location = await context.env.DB.prepare('SELECT location_type, active FROM locations WHERE id = ?')
+          .bind(locationId).first<{ location_type: string; active: number }>();
+        if (!location || location.active !== 1 || location.location_type !== 'OUTER_GODOWN') {
+          allowedLocations = false;
+          break;
+        }
+      }
+      if (!allowedLocations || locationIds.length === 0) {
+        results.push({ client_tx_id: transaction.client_tx_id, state: 'REJECTED', code: 'OUTER_GODOWN_SCOPE_ONLY', reason: 'Staff transactions are restricted to active outer-godown locations.' });
+        continue;
+      }
+    }
     const serverHash = await canonicalPayloadHash(transaction);
     if (transaction.payload_hash !== serverHash) {
       await repository.submitRejected(
@@ -118,8 +140,8 @@ app.post('/api/v1/sync/transactions', async context => {
 });
 
 app.get('/api/v1/locations', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const result = await context.env.DB.prepare(`
     SELECT id, code, name, location_type, parent_location_id, active
@@ -129,8 +151,8 @@ app.get('/api/v1/locations', async context => {
 });
 
 app.get('/api/v1/cylinder-types', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const result = await context.env.DB.prepare(`
     SELECT ct.id, ct.name, ct.capacity_liters, ct.category_id,
@@ -143,8 +165,8 @@ app.get('/api/v1/cylinder-types', async context => {
 });
 
 app.get('/api/v1/inventory/balances', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const locationId = context.req.query('location_id');
   const result = locationId
@@ -154,8 +176,8 @@ app.get('/api/v1/inventory/balances', async context => {
 });
 
 app.post('/api/v1/plant-consignments', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'consignments:create')) return context.json({ error: { code: 'FORBIDDEN', message: 'Consignment creation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const parsed = consignmentCreateSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid consignment payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
@@ -179,17 +201,18 @@ app.post('/api/v1/plant-consignments', async context => {
 });
 
 app.get('/api/v1/plant-consignments', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'consignments:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Consignment access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const result = await context.env.DB.prepare(`SELECT * FROM plant_consignments ORDER BY created_at DESC`).all();
   return context.json({ consignments: result.results });
 });
 
 app.post('/api/v1/plant-consignments/:id/receipt', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity || !hasPermission(identity.role, 'consignments:receive')) return context.json({ error: { code: 'FORBIDDEN', message: 'Receipt reconciliation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  return context.json({ error: { code: 'LEDGER_POSTING_NOT_IMPLEMENTED', message: 'Consignment receipt is disabled until receipt quantities can be posted atomically to the inventory ledger. No stock or consignment status was changed.' } }, 501);
+  /*
   const parsed = consignmentReceiptSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid receipt payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
   const consignmentId = context.req.param('id');
@@ -204,6 +227,7 @@ app.post('/api/v1/plant-consignments/:id/receipt', async context => {
     WHERE id = ?
   `).bind(parsed.data.received_filled_quantity, parsed.data.rejected_damaged_quantity, discrepancy, status, parsed.data.received_at, consignmentId).run();
   return context.json({ consignment_id: consignmentId, status, discrepancy_quantity: discrepancy });
+  */
 });
 
 const truckTripCreateSchema = z.object({
@@ -214,9 +238,10 @@ const truckTripCreateSchema = z.object({
 });
 
 app.post('/api/v1/truck-trips', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity || !hasPermission(identity.role, 'trips:create')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck trip creation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  return context.json({ error: { code: 'LEDGER_POSTING_NOT_IMPLEMENTED', message: 'Trip dispatch is disabled until loading quantities can be transferred atomically from the godown to the truck ledger location. No trip was created.' } }, 501);
+  /*
   const parsed = truckTripCreateSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid truck trip payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
   const id = crypto.randomUUID();
@@ -227,20 +252,22 @@ app.post('/api/v1/truck-trips', async context => {
     ) VALUES (?, ?, ?, ?, ?, 'IN_PROGRESS', ?)
   `).bind(id, parsed.data.trip_number, parsed.data.truck_location_id, identity.userId, parsed.data.vehicle_reference ?? null, parsed.data.started_at ?? new Date().toISOString()).run();
   return context.json({ trip: { id, status: 'IN_PROGRESS', ...parsed.data } }, 201);
+  */
 });
 
 app.get('/api/v1/truck-trips', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'trips:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck trip access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const result = await context.env.DB.prepare(`SELECT * FROM truck_trips ORDER BY started_at DESC`).all();
   return context.json({ trips: result.results });
 });
 
 app.post('/api/v1/truck-trips/:id/reconcile', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity || !hasPermission(identity.role, 'trips:reconcile')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck reconciliation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  return context.json({ error: { code: 'LEDGER_POSTING_NOT_IMPLEMENTED', message: 'Trip reconciliation is disabled until all sold, returned, damaged, and missing quantities are posted as atomic ledger movements. No trip or stock was changed.' } }, 501);
+  /*
   const parsed = truckReconciliationSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid reconciliation payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
   const tripId = context.req.param('id');
@@ -272,11 +299,12 @@ app.post('/api/v1/truck-trips/:id/reconcile', async context => {
   `).bind(tripId, parsed.data.cylinder_type_id, parsed.data.quantity_taken, parsed.data.quantity_sold, parsed.data.unsold_filled_returned, parsed.data.good_empty_returned, parsed.data.damaged_empty_returned, parsed.data.missing_unreturned_empty, discrepancyQuantity).run();
   await context.env.DB.prepare(`UPDATE truck_trips SET status = ? WHERE id = ?`).bind(validation.valid ? 'CLOSED' : 'AWAITING_RECONCILIATION', tripId).run();
   return context.json({ trip_id: tripId, valid: validation.valid, discrepancies: validation.discrepancies, discrepancy_quantity: discrepancyQuantity });
+  */
 });
 
 app.post('/api/v1/attachments', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'attachments:upload')) return context.json({ error: { code: 'FORBIDDEN', message: 'Attachment upload is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
 
   let form: FormData;
@@ -328,16 +356,16 @@ app.post('/api/v1/attachments', async context => {
 });
 
 app.get('/api/v1/sync/cursor', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity) return context.json({ error: { code: 'DEVICE_NOT_ACTIVE', message: 'The device or bound user is not active.', request_id: context.res.headers.get('x-request-id') } }, 401);
   const row = await context.env.DB.prepare(`SELECT last_server_sequence, updated_at FROM device_sync_cursors WHERE device_id = ?`).bind(deviceId).first<{ last_server_sequence: number; updated_at: string }>();
   return context.json({ cursor: row?.last_server_sequence ?? 0, updated_at: row?.updated_at ?? null });
 });
 
 app.get('/api/v1/sync/transactions', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory synchronization access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
 
   const cursorRow = await context.env.DB.prepare(`SELECT last_server_sequence FROM device_sync_cursors WHERE device_id = ?`).bind(deviceId).first<{ last_server_sequence: number }>();
@@ -400,8 +428,8 @@ const deviceEnrollmentCompleteSchema = z.object({
 });
 
 app.post('/api/v1/device-enrollments', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'devices:manage')) return context.json({ error: { code: 'FORBIDDEN', message: 'Device provisioning is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const parsed = deviceEnrollmentCreateSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid enrollment payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
@@ -473,8 +501,8 @@ app.post('/api/v1/device-enrollments/:code/complete', async context => {
 });
 
 app.post('/api/v1/device-enrollments/:id/approve', async context => {
-  const deviceId = context.req.header('x-device-id');
-  const identity = deviceId ? await resolveTrustedIdentity(context.env.DB, deviceId) : null;
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'devices:manage')) return context.json({ error: { code: 'FORBIDDEN', message: 'Device approval is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const enrollmentId = context.req.param('id');
   const enrollment = await context.env.DB.prepare(`SELECT id, device_id FROM device_enrollments WHERE id = ? AND status = 'USED'`).bind(enrollmentId).first<{ id: string; device_id: string | null }>();
