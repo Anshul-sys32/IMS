@@ -189,6 +189,9 @@ app.post('/api/v1/plant-consignments', async context => {
   if (!identity || !hasPermission(identity.role, 'consignments:create')) return context.json({ error: { code: 'FORBIDDEN', message: 'Consignment creation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const parsed = consignmentCreateSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid consignment payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  if (parsed.data.empty_quantity_dispatched > 0) {
+    return context.json({ error: { code: 'LEDGER_POSTING_NOT_IMPLEMENTED', message: 'Recording dispatched empties is disabled until the corresponding stock debit is posted atomically. Create the expected consignment with zero dispatched quantity.' } }, 501);
+  }
   const id = crypto.randomUUID();
   await context.env.DB.prepare(`
     INSERT INTO plant_consignments (
