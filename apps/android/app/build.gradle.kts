@@ -5,6 +5,13 @@ plugins {
   id("com.google.devtools.ksp")
 }
 
+val releaseStoreFile = providers.environmentVariable("IMS_KEYSTORE_PATH").orNull
+val releaseStorePassword = providers.environmentVariable("IMS_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("IMS_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("IMS_KEY_PASSWORD").orNull
+val hasReleaseSigning = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+  .all { !it.isNullOrBlank() }
+
 android {
   namespace = "com.ims.android"
   compileSdk = 36
@@ -17,6 +24,25 @@ android {
     versionName = "0.1.0"
   }
 
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = file(requireNotNull(releaseStoreFile))
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
+  }
+
+  buildTypes {
+    getByName("release") {
+      if (hasReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
+    }
+  }
+
   buildFeatures { compose = true }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
@@ -25,9 +51,9 @@ android {
 }
 
 kotlin {
-    compilerOptions {
-      jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    }
+  compilerOptions {
+    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+  }
 }
 
 dependencies {
