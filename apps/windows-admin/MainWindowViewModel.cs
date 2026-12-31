@@ -10,10 +10,10 @@ namespace IMS.WindowsAdmin;
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private readonly string _apiBaseUrl = (Environment.GetEnvironmentVariable("IMS_API_BASE_URL") ?? "http://127.0.0.1:8787").TrimEnd("/");
     private string _bearerToken = string.Empty;
-    private string _deviceId = string.Empty;
     private string _status = "Disconnected";
-    private string _message = "Enter an authorized bearer session and device ID.";
+    private string _message = "Enter an authorized short-lived bearer session. Configure IMS_API_BASE_URL for the target API.";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -21,7 +21,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ObservableCollection<ConsignmentView> Consignments { get; } = [];
     public ObservableCollection<TruckTripView> TruckTrips { get; } = [];
     public string BearerToken { get => _bearerToken; set { _bearerToken = value; OnPropertyChanged(); } }
-    public string DeviceId { get => _deviceId; set { _deviceId = value; OnPropertyChanged(); } }
     public string Status { get => _status; set { _status = value; OnPropertyChanged(); } }
     public string Message { get => _message; set { _message = value; OnPropertyChanged(); } }
     public string TripNumber { get; set; } = "";
@@ -31,16 +30,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     public async Task LoadInventoryAsync()
     {
-        if (string.IsNullOrWhiteSpace(BearerToken) || string.IsNullOrWhiteSpace(DeviceId))
+        if (string.IsNullOrWhiteSpace(BearerToken))
         {
             Status = "Session incomplete";
-            Message = "Bearer token and registered device ID are required.";
+            Message = "A valid bearer session token is required.";
             return;
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:8787/api/v1/inventory/balances");
+        using var request = new HttpRequestMessage(HttpMethod.Get, _apiBaseUrl + "/api/v1/inventory/balances");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
-        request.Headers.Add("X-Device-Id", DeviceId.Trim());
 
         try
         {
@@ -108,9 +106,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     private async Task LoadCollectionAsync<T>(string path, string propertyName, ObservableCollection<T> collection, Func<JsonElement, T> factory)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.1:8787" + path);
+        using var request = new HttpRequestMessage(HttpMethod.Get, _apiBaseUrl + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
-        request.Headers.Add("X-Device-Id", DeviceId.Trim());
         using var response = await _http.SendAsync(request);
         var body = await response.Content.ReadAsStringAsync();
         if (!response.IsSuccessStatusCode) { Status = "Session denied"; Message = body; return; }
@@ -126,7 +123,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:8787" + path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
-        request.Headers.Add("X-Device-Id", DeviceId.Trim());
         request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
         using var response = await _http.SendAsync(request);
         var body = await response.Content.ReadAsStringAsync();
