@@ -12,7 +12,12 @@ import java.util.UUID
 
 class ApiRepository(context: Context) {
     private val appContext = context.applicationContext
-    private val baseUrl = context.getString(context.resources.getIdentifier("api_base_url", "string", context.packageName)).trimEnd('/')
+    // Use the generated resource ID directly: getIdentifier() can return 0 and crash at startup.
+    private val baseUrl = appContext.getString(R.string.api_base_url).trim().trimEnd('/').also { url ->
+        require(url.startsWith("https://") || url.startsWith("http://10.0.2.2") || url.startsWith("http://localhost")) {
+            "IMS API URL must use HTTPS outside the Android emulator/local development."
+        }
+    }
     private val client = OkHttpClient()
     private val json = "application/json; charset=utf-8".toMediaType()
 
