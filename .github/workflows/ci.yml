@@ -116,7 +116,8 @@ jobs:
         if: steps.signing.outputs.enabled == 'true'
         run: |
           APK="apps/android/app/build/outputs/apk/release/app-release.apk"
-          apksigner verify --verbose "$APK"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose "$APK"
       - name: Upload signed release APK
         if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
