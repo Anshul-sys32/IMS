@@ -439,18 +439,28 @@ app.post('/api/v1/device-enrollments/:code/complete', async context => {
   }
 
   const deviceId = crypto.randomUUID();
-  await context.env.DB.batch([
+  const now = new Date().toISOString();
+  const enrollmentResults = await context.env.DB.batch([
     context.env.DB.prepare(`
       INSERT INTO devices (
         id, user_id, name, platform, public_key, status, registered_at
-      ) VALUES (?, ?, ?, 'ANDROID', ?, 'PENDING', ?)
-    `).bind(deviceId, enrollment.user_id, parsed.data.device_name ?? 'Provisioned Android device', parsed.data.public_key, new Date().toISOString()),
+      )
+      SELECT ?, ?, ?, 'ANDROID', ?, 'PENDING', ?
+      WHERE EXISTS (
+        SELECT 1 FROM device_enrollments
+        WHERE id = ? AND status = 'PENDING' AND expires_at > ?
+      )
+    `).bind(deviceId, enrollment.user_id, parsed.data.device_name ?? 'Provisioned Android device', parsed.data.public_key, now, enrollment.id, now),
     context.env.DB.prepare(`
       UPDATE device_enrollments
       SET device_id = ?, public_key = ?, status = 'USED', used_at = ?
-      WHERE id = ? AND status = 'PENDING'
-    `).bind(deviceId, parsed.data.public_key, new Date().toISOString(), enrollment.id)
+      WHERE id = ? AND status = 'PENDING' AND expires_at > ?
+        AND EXISTS (SELECT 1 FROM devices WHERE id = ?)
+    `).bind(deviceId, parsed.data.public_key, now, enrollment.id, now, deviceId)
   ]);
+  if ((enrollmentResults[0]?.meta.changes ?? 0) !== 1 || (enrollmentResults[1]?.meta.changes ?? 0) !== 1) {
+    return context.json({ error: { code: 'ENROLLMENT_ALREADY_USED', message: 'The enrollment code was already consumed or expired by another request.' } }, 409);
+  }
 
   return context.json({ device: { id: deviceId, status: 'PENDING_APPROVAL' } }, 201);
 });
@@ -535,13 +545,17 @@ app.post('/api/v1/auth/verify', async context => {
   const token = [...tokenBytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
   const tokenHash = await sha256Hex(token);
   const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
-  await context.env.DB.batch([
-    context.env.DB.prepare(`UPDATE auth_challenges SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL`).bind(new Date().toISOString(), challenge.id),
+  const consumedAt = new Date().toISOString();
+  const sessionResults = await context.env.DB.batch([
+    context.env.DB.prepare(`UPDATE auth_challenges SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL AND expires_at > ?`).bind(consumedAt, challenge.id, consumedAt),
     context.env.DB.prepare(`
       INSERT INTO auth_sessions (id, device_id, user_id, token_hash, expires_at)
-      VALUES (?, ?, ?, ?, ?)
+      SELECT ?, ?, ?, ?, ? WHERE (SELECT changes()) = 1
     `).bind(crypto.randomUUID(), challenge.device_id, challenge.user_id, tokenHash, expiresAt)
   ]);
+  if ((sessionResults[0]?.meta.changes ?? 0) !== 1 || (sessionResults[1]?.meta.changes ?? 0) !== 1) {
+    return context.json({ error: { code: 'CHALLENGE_USED', message: 'The challenge was already consumed by another request.' } }, 409);
+  }
   return context.json({ access_token: token, token_type: 'Bearer', expires_at: expiresAt });
 });
 
