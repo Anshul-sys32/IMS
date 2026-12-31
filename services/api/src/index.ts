@@ -2,15 +2,12 @@ import { Hono } from 'hono';
 import {
   syncBatchSchema,
   consignmentCreateSchema,
-  consignmentReceiptSchema,
-  truckReconciliationSchema,
-  attachmentMetadataSchema,
   stockCountSchema,
   stockAdjustmentSchema,
   reversalSchema
 } from '../../../packages/api-contracts/src/index.js';
 import { D1InventoryRepository } from './d1-inventory.js';
-import { canonicalPayloadHash, InventoryService, validateTruckReconciliation } from './inventory.js';
+import { canonicalPayloadHash, InventoryService } from './inventory.js';
 import { hasPermission, parseP256PublicJwk, resolveBearerIdentity, sha256Hex, verifyP256Signature } from './auth.js';
 import { z } from 'zod';
 
@@ -156,7 +153,6 @@ app.get('/api/v1/locations', async context => {
 
 app.get('/api/v1/cylinder-types', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'inventory:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const result = await context.env.DB.prepare(`
     SELECT ct.id, ct.name, ct.capacity_liters, ct.category_id,
@@ -190,7 +186,6 @@ app.get('/api/v1/inventory/balances', async context => {
 
 app.post('/api/v1/plant-consignments', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'consignments:create')) return context.json({ error: { code: 'FORBIDDEN', message: 'Consignment creation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const parsed = consignmentCreateSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid consignment payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
@@ -215,7 +210,6 @@ app.post('/api/v1/plant-consignments', async context => {
 
 app.get('/api/v1/plant-consignments', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'consignments:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Consignment access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const result = await context.env.DB.prepare(`SELECT * FROM plant_consignments ORDER BY created_at DESC`).all();
   return context.json({ consignments: result.results });
@@ -228,13 +222,6 @@ app.post('/api/v1/plant-consignments/:id/receipt', async context => {
 
 });
 
-const truckTripCreateSchema = z.object({
-  trip_number: z.string().min(1).max(100),
-  truck_location_id: z.string().min(1),
-  vehicle_reference: z.string().max(200).optional(),
-  started_at: z.string().datetime().optional()
-});
-
 app.post('/api/v1/truck-trips', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity || !hasPermission(identity.role, 'trips:create')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck trip creation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
@@ -244,7 +231,6 @@ app.post('/api/v1/truck-trips', async context => {
 
 app.get('/api/v1/truck-trips', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'trips:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck trip access is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const result = await context.env.DB.prepare(`SELECT * FROM truck_trips ORDER BY started_at DESC`).all();
   return context.json({ trips: result.results });
@@ -259,7 +245,6 @@ app.post('/api/v1/truck-trips/:id/reconcile', async context => {
 
 app.post('/api/v1/attachments', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-  const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'attachments:upload')) return context.json({ error: { code: 'FORBIDDEN', message: 'Attachment upload is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
 
   let form: FormData;
