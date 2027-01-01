@@ -43,6 +43,52 @@ app.use('*', async (context, next) => {
 app.get('/health', context => context.json({ status: 'ok', service: 'ims-api' }));
 app.get('/api/v1/health', context => context.json({ status: 'ok', apiVersion: 'v1' }));
 
+app.get('/api/v1/me', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity) return context.json({ error: { code: 'UNAUTHENTICATED', message: 'A valid bearer session is required.' } }, 401);
+  const user = await context.env.DB.prepare(`
+    SELECT u.id, u.display_name, r.name AS role, u.status
+    FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?
+  `).bind(identity.userId).first();
+  if (!user) return context.json({ error: { code: 'USER_NOT_FOUND', message: 'The authenticated user no longer exists.' } }, 404);
+  return context.json({ user, device_id: identity.deviceId });
+});
+
+app.get('/api/v1/activity', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity || !hasPermission(identity.role, 'audit:read') && identity.role !== 'STAFF' && identity.role !== 'DRIVER') {
+    return context.json({ error: { code: 'FORBIDDEN', message: 'Activity access is not permitted.' } }, 403);
+  }
+  const limit = Math.min(Math.max(Number(context.req.query('limit') ?? 100), 1), 200);
+  const rows = identity.role === 'STAFF' || identity.role === 'DRIVER'
+    ? await context.env.DB.prepare(`
+        SELECT l.transaction_id, l.transaction_type, l.cylinder_type_id,
+               l.source_location_id, l.destination_location_id, l.quantity,
+               l.inventory_state_before, l.inventory_state_after,
+               l.server_timestamp, l.client_timestamp, l.reason,
+               u.id AS actor_user_id, u.display_name AS actor_name,
+               r.name AS actor_role
+        FROM inventory_ledger l
+        JOIN users u ON u.id = l.user_id
+        JOIN roles r ON r.id = u.role_id
+        WHERE l.user_id = ?
+        ORDER BY l.server_timestamp DESC LIMIT ?
+      `).bind(identity.userId, limit).all()
+    : await context.env.DB.prepare(`
+        SELECT l.transaction_id, l.transaction_type, l.cylinder_type_id,
+               l.source_location_id, l.destination_location_id, l.quantity,
+               l.inventory_state_before, l.inventory_state_after,
+               l.server_timestamp, l.client_timestamp, l.reason,
+               u.id AS actor_user_id, u.display_name AS actor_name,
+               r.name AS actor_role
+        FROM inventory_ledger l
+        JOIN users u ON u.id = l.user_id
+        JOIN roles r ON r.id = u.role_id
+        ORDER BY l.server_timestamp DESC LIMIT ?
+      `).bind(limit).all();
+  return context.json({ activity: rows.results });
+});
+
 app.post('/api/v1/sync/transactions', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity) {
@@ -58,8 +104,8 @@ app.post('/api/v1/sync/transactions', async context => {
   if (!hasPermission(identity.role, 'inventory:submit')) {
     return context.json({ error: { code: 'FORBIDDEN', message: 'Inventory submission is not permitted for this role.', request_id: context.res.headers.get('x-request-id') } }, 403);
   }
-  if (identity.role === 'DRIVER') {
-    return context.json({ error: { code: 'TRIP_WORKFLOW_REQUIRED', message: 'Driver inventory movements must be submitted through an assigned-trip workflow. Generic transfers are disabled.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  if (identity.role === 'DRIVER' || identity.role === 'STAFF') {
+    return context.json({ error: { code: 'TRIP_WORKFLOW_REQUIRED', message: 'Field staff must use assigned-trip dispatch and return workflows. Generic stock transfers and adjustments are disabled.', request_id: context.res.headers.get('x-request-id') } }, 403);
   }
 
   const parsed = syncBatchSchema.safeParse(await context.req.json().catch(() => null));
@@ -679,13 +725,16 @@ app.post('/api/v1/stock-adjustments', async context => {
   if (!identity || !hasPermission(identity.role, 'inventory:adjust')) return context.json({ error: { code: 'FORBIDDEN', message: 'Stock adjustments are not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const parsed = stockAdjustmentSchema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid stock adjustment payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
+  const targetLocation = await context.env.DB.prepare('SELECT location_type FROM locations WHERE id = ? AND active = 1').bind(parsed.data.location_id).first<{ location_type: string }>();
+  if (!targetLocation || !['INNER_GODOWN', 'OUTER_GODOWN'].includes(targetLocation.location_type)) return context.json({ error: { code: 'INVALID_GODOWN', message: 'Adjustments are restricted to active inner or outer godowns.' } }, 400);
   const id = crypto.randomUUID();
+  const adjustmentReason = parsed.data.note?.trim() ? parsed.data.reason + ' — ' + parsed.data.note.trim() : parsed.data.reason;
   await context.env.DB.prepare(`
     INSERT INTO stock_adjustments (
       id, physical_count_id, location_id, cylinder_type_id,
       inventory_state, adjustment_quantity, reason, status, requested_by
     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
-  `).bind(id, parsed.data.physical_count_id ?? null, parsed.data.location_id, parsed.data.cylinder_type_id, parsed.data.inventory_state, parsed.data.adjustment_quantity, parsed.data.reason, identity.userId).run();
+  `).bind(id, parsed.data.physical_count_id ?? null, parsed.data.location_id, parsed.data.cylinder_type_id, parsed.data.inventory_state, parsed.data.adjustment_quantity, adjustmentReason, identity.userId).run();
   return context.json({ stock_adjustment: { id, status: 'PENDING', ...parsed.data } }, 201);
 });
 
