@@ -131,6 +131,50 @@ class ApiRepository(context: Context) {
         return buildList { for (index in 0 until rows.length()) add(rows.getJSONObject(index)) }
     }
 
+    fun activity(): List<JSONObject> {
+        val rows = authorizedGet("/api/v1/activity?limit=100")?.optJSONArray("activity") ?: return emptyList()
+        return buildList { for (index in 0 until rows.length()) add(rows.getJSONObject(index)) }
+    }
+
+    fun adjustStock(locationId: String, cylinderTypeId: String, state: String, quantity: Int, reason: String, note: String) {
+        val token = bearerToken ?: throw IOException("Not authenticated")
+        val payload = JSONObject()
+            .put("location_id", locationId)
+            .put("cylinder_type_id", cylinderTypeId)
+            .put("inventory_state", state)
+            .put("adjustment_quantity", quantity)
+            .put("reason", reason.ifBlank { "OTHER" })
+        if (note.isNotBlank()) payload.put("note", note.trim())
+        val request = Request.Builder().url("$baseUrl/api/v1/stock-adjustments")
+            .header("Authorization", "Bearer $token").post(payload.toString().toRequestBody(json)).build()
+        val adjustmentId = client.newCall(request).execute().use { response ->
+            val body = JSONObject(response.body?.string().orEmpty())
+            if (!response.isSuccessful) throw IOException(body.optJSONObject("error")?.optString("message") ?: "Adjustment request failed")
+            body.getJSONObject("stock_adjustment").getString("id")
+        }
+        val approval = Request.Builder().url("$baseUrl/api/v1/stock-adjustments/$adjustmentId/approve")
+            .header("Authorization", "Bearer $token").post("{}".toRequestBody(json)).build()
+        client.newCall(approval).execute().use { response ->
+            if (!response.isSuccessful) throw IOException(JSONObject(response.body?.string().orEmpty()).optJSONObject("error")?.optString("message") ?: "Adjustment approval failed")
+        }
+    }
+
+    fun transferStock(sourceId: String, destinationId: String, cylinderTypeId: String, state: String, quantity: Int, note: String) {
+        val token = bearerToken ?: throw IOException("Not authenticated")
+        val payload = JSONObject()
+            .put("source_location_id", sourceId)
+            .put("destination_location_id", destinationId)
+            .put("cylinder_type_id", cylinderTypeId)
+            .put("inventory_state", state)
+            .put("quantity", quantity)
+        if (note.isNotBlank()) payload.put("note", note.trim())
+        val request = Request.Builder().url("$baseUrl/api/v1/inventory/transfers")
+            .header("Authorization", "Bearer $token").post(payload.toString().toRequestBody(json)).build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException(JSONObject(response.body?.string().orEmpty()).optJSONObject("error")?.optString("message") ?: "Transfer failed")
+        }
+    }
+
     fun submitTripReport(tripId: String, lines: List<JSONObject>, note: String): JSONObject {
         val token = bearerToken ?: throw IOException("Not authenticated")
         val body = JSONObject().put("lines", org.json.JSONArray().also { array -> lines.forEach(array::put) })
