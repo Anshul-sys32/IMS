@@ -14,6 +14,12 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.work.Constraints
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import java.time.Instant
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -22,11 +28,14 @@ import java.io.IOException
 @OptIn(ExperimentalMaterial3Api::class)
 class MainActivity : ComponentActivity() {
     private lateinit var repository: ApiRepository
+    private lateinit var database: ImsDatabase
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         repository = ApiRepository(this)
+        database = ImsDatabase.get(this)
         setContent {
+            val queuedReports by database.tripReportQueueDao().observeAll().collectAsState(initial = emptyList())
             var enrollmentCode by remember { mutableStateOf("") }
             var status by remember { mutableStateOf("Authenticate to load your IMS workspace.") }
             var profile by remember { mutableStateOf<JSONObject?>(null) }
@@ -156,7 +165,11 @@ class MainActivity : ComponentActivity() {
                                                 Text(line.optString("cylinder_type_id") + ": " + line.optInt("quantity_taken") + " dispatched")
                                             }
                                             if (isFieldStaff && trip.optString("status") == "IN_PROGRESS") {
-                                                Button(onClick = { selectedTrip = trip }) { Text("Submit return report") }
+                                                if (queuedReports.any { it.tripId == trip.optString("id") && it.status == "PENDING" }) {
+                                                    Text("Return report saved on this device · waiting to sync", color = MaterialTheme.colorScheme.primary)
+                                                } else {
+                                                    Button(onClick = { selectedTrip = trip }) { Text("Submit return report") }
+                                                }
                                             }
                                         }
                                     }
@@ -174,6 +187,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                        if (queuedReports.isNotEmpty()) {
+                            Text("Return reports: " + queuedReports.count { it.status == "PENDING" } + " pending · " + queuedReports.count { it.status == "ACCEPTED" } + " synced", style = MaterialTheme.typography.labelSmall)
+                        }
                         Text(status, style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -185,12 +201,21 @@ class MainActivity : ComponentActivity() {
                             lifecycleScope.launch {
                                 status = "Submitting return report…"
                                 try {
-                                    withContext(Dispatchers.IO) { repository.submitTripReport(trip.getString("id"), lines, note) }
+                                    val reportId = UUID.randomUUID().toString()
+                                    val payload = JSONObject()
+                                        .put("report_id", reportId)
+                                        .put("lines", JSONArray().also { array -> lines.forEach(array::put) })
+                                    if (note.isNotBlank()) payload.put("note", note.trim())
+                                    withContext(Dispatchers.IO) {
+                                        database.tripReportQueueDao().insert(
+                                            TripReportQueueEntity(reportId, trip.getString("id"), payload.toString(), "PENDING", Instant.now().toString())
+                                        )
+                                    }
                                     selectedTrip = null
-                                    status = "Return report accepted; outer-godown stock updated."
-                                    refreshWorkspace()
+                                    status = "Return report saved locally. It will sync when internet is available."
+                                    scheduleSync()
                                 } catch (error: Exception) {
-                                    status = error.message ?: "Return report failed"
+                                    status = error.message ?: "Could not save return report"
                                 }
                             }
                         }
@@ -198,6 +223,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun scheduleSync() {
+        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(constraints).build()
+        WorkManager.getInstance(this).enqueue(request)
     }
 
     private fun reportingNetworkErrors(call: () -> String): String = try {
