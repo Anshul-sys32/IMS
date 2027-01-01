@@ -34,7 +34,7 @@ Current fail-closed boundaries:
 
 ## Inventory workflow safety
 
-Generic synchronization rejects adjustments, reversals, and sales; those require dedicated approval/business workflows. Transfers, dispatches, and returns require both source and destination locations. Receipts cannot debit a source location.
+Generic synchronization rejects adjustments, reversals, and sales; those require dedicated approval/business workflows. Transfers, dispatches, and returns require both source and destination locations. Receipts cannot debit a source location, and only roles with `inventory:approve` can record them. A ledger entry can be reversed once; reversals cannot be reversed.
 
 Plant receipt, truck dispatch, and truck reconciliation endpoints currently return `501 LEDGER_POSTING_NOT_IMPLEMENTED`. This is intentional fail-closed behavior: these operations must not update workflow metadata without atomically posting the corresponding inventory ledger movements. Do not enable these endpoints for live operations until their ledger postings, assignment checks, and distributor-confirmed reconciliation rules are implemented and tested.
 
