@@ -115,13 +115,9 @@ app.post('/api/v1/sync/transactions', async context => {
         locationError = 'Every inventory movement must reference an active location.';
         break;
       }
-      if (identity.role === 'STAFF' && location.location_type !== 'OUTER_GODOWN') {
-        locationError = 'Staff transactions are restricted to active outer-godown locations.';
-        break;
-      }
     }
     if (locationError || locationIds.length === 0) {
-      results.push({ client_tx_id: transaction.client_tx_id, state: 'REJECTED', code: identity.role === 'STAFF' ? 'OUTER_GODOWN_SCOPE_ONLY' : 'INVALID_LOCATION', reason: locationError ?? 'At least one valid inventory location is required.' });
+      results.push({ client_tx_id: transaction.client_tx_id, state: 'REJECTED', code: 'INVALID_LOCATION', reason: locationError ?? 'At least one valid inventory location is required.' });
       continue;
     }
     if (transaction.transaction_type === 'RECEIPT' && !hasPermission(identity.role, 'inventory:approve')) {
