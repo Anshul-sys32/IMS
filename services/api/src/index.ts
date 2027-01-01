@@ -420,7 +420,11 @@ app.post('/api/v1/truck-trips/:id/reconcile', async context => {
         SELECT 1 FROM truck_trip_inventory ti
         LEFT JOIN inventory_balances b ON b.location_id = ? AND b.cylinder_type_id = ti.cylinder_type_id AND b.inventory_state = 'FILLED_GOOD'
         WHERE ti.trip_id = ? AND COALESCE(b.quantity, 0) < ti.quantity_taken
-      )`).bind(now, parsed.data.report_id, tripId, identity.userId, trip.truck_location_id, tripId)
+      )`).bind(now, parsed.data.report_id, tripId, identity.userId, trip.truck_location_id, tripId),
+    db.prepare(`INSERT INTO truck_trip_returns (report_id, trip_id, status, details_json, created_by, device_id, created_at)
+      SELECT ?, ?, 'POSTING', ?, ?, ?, ?
+      WHERE (SELECT changes()) = 1
+      ON CONFLICT(report_id) DO NOTHING`).bind(parsed.data.report_id, tripId, JSON.stringify({ report_id: parsed.data.report_id, note: parsed.data.note ?? null, lines: parsed.data.lines }), identity.userId, identity.deviceId, now)
   ];
   for (const item of dispatched.results) {
     const report = byType.get(item.cylinder_type_id)!;
@@ -431,19 +435,19 @@ app.post('/api/v1/truck-trips/:id/reconcile', async context => {
     const damagedId = crypto.randomUUID();
     statements.push(db.prepare(`UPDATE inventory_balances SET quantity = quantity - ?, updated_at = ?
       WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = 'FILLED_GOOD'
-      AND quantity >= ? AND EXISTS (SELECT 1 FROM truck_trips WHERE id = ? AND status = 'CLOSED')`).bind(item.quantity_taken, now, trip.truck_location_id, item.cylinder_type_id, item.quantity_taken, tripId));
+      AND quantity >= ? AND EXISTS (SELECT 1 FROM truck_trip_returns WHERE trip_id = ? AND status = 'POSTING')`).bind(item.quantity_taken, now, trip.truck_location_id, item.cylinder_type_id, item.quantity_taken, tripId));
     if (report.quantity_sold > 0) statements.push(db.prepare(`INSERT INTO inventory_ledger (
       transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id,
       inventory_state_before, source_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, reason, reference_type, reference_id
     ) SELECT ?, ?, ?, 'SALE', ?, 'FILLED_GOOD', ?, ?, ?, ?, ?, ?, ?, 'truck_trip', ?
-      WHERE EXISTS (SELECT 1 FROM truck_trips WHERE id = ? AND status = 'CLOSED')`).bind(saleId, crypto.randomUUID(), await sha256Hex(tripId + saleId), item.cylinder_type_id, trip.truck_location_id, report.quantity_sold, identity.userId, identity.deviceId, now, now, parsed.data.note ?? 'Field delivery', tripId, tripId));
+      WHERE EXISTS (SELECT 1 FROM truck_trip_returns WHERE trip_id = ? AND status = 'POSTING')`).bind(saleId, crypto.randomUUID(), await sha256Hex(tripId + saleId), item.cylinder_type_id, trip.truck_location_id, report.quantity_sold, identity.userId, identity.deviceId, now, now, parsed.data.note ?? 'Field delivery', tripId, tripId));
     if (unsold > 0) {
       statements.push(db.prepare(`INSERT INTO inventory_ledger (
         transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id,
         inventory_state_before, inventory_state_after, source_location_id, destination_location_id,
         quantity, user_id, device_id, server_timestamp, client_timestamp, reason, reference_type, reference_id
       ) SELECT ?, ?, ?, 'RETURN', ?, 'FILLED_GOOD', 'FILLED_GOOD', ?, ?, ?, ?, ?, ?, ?, ?, 'truck_trip', ?
-        WHERE EXISTS (SELECT 1 FROM truck_trips WHERE id = ? AND status = 'CLOSED')`).bind(returnId, crypto.randomUUID(), await sha256Hex(tripId + returnId), item.cylinder_type_id, trip.truck_location_id, trip.source_location_id, unsold, identity.userId, identity.deviceId, now, now, parsed.data.note ?? 'Unsold filled cylinders returned', tripId, tripId));
+        WHERE EXISTS (SELECT 1 FROM truck_trip_returns WHERE trip_id = ? AND status = 'POSTING')`).bind(returnId, crypto.randomUUID(), await sha256Hex(tripId + returnId), item.cylinder_type_id, trip.truck_location_id, trip.source_location_id, unsold, identity.userId, identity.deviceId, now, now, parsed.data.note ?? 'Unsold filled cylinders returned', tripId, tripId));
       statements.push(db.prepare(`INSERT INTO inventory_balances (location_id, cylinder_type_id, inventory_state, quantity, updated_at)
         SELECT ?, ?, 'FILLED_GOOD', ?, ? WHERE EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ?)
         ON CONFLICT(location_id, cylinder_type_id, inventory_state) DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = excluded.updated_at`).bind(trip.source_location_id, item.cylinder_type_id, unsold, now, returnId));
@@ -453,7 +457,7 @@ app.post('/api/v1/truck-trips/:id/reconcile', async context => {
         transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id,
         inventory_state_after, destination_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, reason, reference_type, reference_id
       ) SELECT ?, ?, ?, 'RETURN', ?, 'EMPTY_GOOD', ?, ?, ?, ?, ?, ?, ?, 'truck_trip', ?
-        WHERE EXISTS (SELECT 1 FROM truck_trips WHERE id = ? AND status = 'CLOSED')`).bind(emptyId, crypto.randomUUID(), await sha256Hex(tripId + emptyId), item.cylinder_type_id, trip.source_location_id, report.good_empty_returned, identity.userId, identity.deviceId, now, now, parsed.data.note ?? 'Empty cylinders collected in field', tripId, tripId));
+        WHERE EXISTS (SELECT 1 FROM truck_trip_returns WHERE trip_id = ? AND status = 'POSTING')`).bind(emptyId, crypto.randomUUID(), await sha256Hex(tripId + emptyId), item.cylinder_type_id, trip.source_location_id, report.good_empty_returned, identity.userId, identity.deviceId, now, now, parsed.data.note ?? 'Empty cylinders collected in field', tripId, tripId));
       statements.push(db.prepare(`INSERT INTO inventory_balances (location_id, cylinder_type_id, inventory_state, quantity, updated_at)
         SELECT ?, ?, 'EMPTY_GOOD', ?, ? WHERE EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ?)
         ON CONFLICT(location_id, cylinder_type_id, inventory_state) DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = excluded.updated_at`).bind(trip.source_location_id, item.cylinder_type_id, report.good_empty_returned, now, emptyId));
@@ -463,20 +467,21 @@ app.post('/api/v1/truck-trips/:id/reconcile', async context => {
         transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id,
         inventory_state_after, destination_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, reason, reference_type, reference_id
       ) SELECT ?, ?, ?, 'RETURN', ?, 'EMPTY_DAMAGED', ?, ?, ?, ?, ?, ?, ?, 'truck_trip', ?
-        WHERE EXISTS (SELECT 1 FROM truck_trips WHERE id = ? AND status = 'CLOSED')`).bind(damagedId, crypto.randomUUID(), await sha256Hex(tripId + damagedId), item.cylinder_type_id, trip.source_location_id, report.damaged_empty_returned, identity.userId, identity.deviceId, now, now, parsed.data.note ?? 'Damaged empties collected in field', tripId, tripId));
+        WHERE EXISTS (SELECT 1 FROM truck_trip_returns WHERE trip_id = ? AND status = 'POSTING')`).bind(damagedId, crypto.randomUUID(), await sha256Hex(tripId + damagedId), item.cylinder_type_id, trip.source_location_id, report.damaged_empty_returned, identity.userId, identity.deviceId, now, now, parsed.data.note ?? 'Damaged empties collected in field', tripId, tripId));
       statements.push(db.prepare(`INSERT INTO inventory_balances (location_id, cylinder_type_id, inventory_state, quantity, updated_at)
         SELECT ?, ?, 'EMPTY_DAMAGED', ?, ? WHERE EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ?)
         ON CONFLICT(location_id, cylinder_type_id, inventory_state) DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = excluded.updated_at`).bind(trip.source_location_id, item.cylinder_type_id, report.damaged_empty_returned, now, damagedId));
     }
     statements.push(db.prepare(`UPDATE truck_trip_inventory SET quantity_sold = ?, unsold_filled_returned = ?, good_empty_returned = ?, damaged_empty_returned = ?, discrepancy_quantity = 0
-      WHERE trip_id = ? AND cylinder_type_id = ? AND EXISTS (SELECT 1 FROM truck_trips WHERE id = ? AND status = 'CLOSED')`).bind(report.quantity_sold, unsold, report.good_empty_returned, report.damaged_empty_returned, tripId, item.cylinder_type_id, tripId));
+      WHERE trip_id = ? AND cylinder_type_id = ? AND EXISTS (SELECT 1 FROM truck_trip_returns WHERE trip_id = ? AND status = 'POSTING')`).bind(report.quantity_sold, unsold, report.good_empty_returned, report.damaged_empty_returned, tripId, item.cylinder_type_id, tripId));
   }
   statements.push(db.prepare(`INSERT INTO audit_logs (id, actor_user_id, device_id, action, entity_type, entity_id, outcome, details_json)
     SELECT ?, ?, ?, 'TRUCK_RETURN_RECONCILED', 'truck_trip', ?, 'ACCEPTED', ?
-    WHERE EXISTS (SELECT 1 FROM truck_trips WHERE id = ? AND status = 'CLOSED')`).bind(crypto.randomUUID(), identity.userId, identity.deviceId, tripId, JSON.stringify({ report_id: parsed.data.report_id, note: parsed.data.note ?? null, lines: parsed.data.lines }), tripId));
+    WHERE EXISTS (SELECT 1 FROM truck_trip_returns WHERE trip_id = ? AND status = 'POSTING')`).bind(crypto.randomUUID(), identity.userId, identity.deviceId, tripId, JSON.stringify({ report_id: parsed.data.report_id, note: parsed.data.note ?? null, lines: parsed.data.lines }), tripId));
+  statements.push(db.prepare("UPDATE truck_trip_returns SET status = 'POSTED', posted_at = ? WHERE trip_id = ? AND status = 'POSTING'").bind(now, tripId));
   await db.batch(statements);
-  const finalTrip = await db.prepare("SELECT status FROM truck_trips WHERE id = ?").bind(tripId).first<{ status: string }>();
-  if (finalTrip?.status !== 'CLOSED') return context.json({ error: { code: 'TRIP_STOCK_CONFLICT', message: 'The return report was not posted because the truck balance no longer covers this dispatch. No stock was changed.' } }, 409);
+  const finalTrip = await db.prepare("SELECT status, return_report_id FROM truck_trips WHERE id = ?").bind(tripId).first<{ status: string; return_report_id: string | null }>();
+  if (finalTrip?.status !== 'CLOSED' || finalTrip.return_report_id !== parsed.data.report_id) return context.json({ error: { code: 'TRIP_STOCK_CONFLICT', message: 'The return report was not posted because the dispatch changed or another report was accepted. No duplicate stock movement was applied.' } }, 409);
   return context.json({ trip_id: tripId, status: 'CLOSED', message: 'Return report posted to the linked outer godown.' });
 });
 
