@@ -70,7 +70,7 @@
             <StackPanel Margin="12" MaxWidth="680">
               <TextBlock Text="Adjust stock in one godown without creating a transfer." TextWrapping="Wrap" Foreground="#5B6B7A" />
               <TextBlock Text="Godown" Margin="0,12,0,4" />
-              <ComboBox ItemsSource="{Binding Locations}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedAdjustmentLocationId}" />
+              <ComboBox ItemsSource="{Binding Godowns}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedAdjustmentLocationId}" />
               <TextBlock Text="Cylinder type" Margin="0,8,0,4" />
               <ComboBox ItemsSource="{Binding CylinderTypes}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedAdjustmentCylinderTypeId}" />
               <TextBlock Text="Condition" Margin="0,8,0,4" />
@@ -93,9 +93,9 @@
             <StackPanel Margin="12" MaxWidth="680">
               <TextBlock Text="Move existing stock between inner and outer godowns. Total distributor stock remains unchanged." TextWrapping="Wrap" Foreground="#5B6B7A" />
               <TextBlock Text="Source godown" Margin="0,12,0,4" />
-              <ComboBox ItemsSource="{Binding Locations}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedTransferSourceId}" />
+              <ComboBox ItemsSource="{Binding Godowns}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedTransferSourceId}" />
               <TextBlock Text="Destination godown" Margin="0,8,0,4" />
-              <ComboBox ItemsSource="{Binding Locations}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedTransferDestinationId}" />
+              <ComboBox ItemsSource="{Binding Godowns}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedTransferDestinationId}" />
               <TextBlock Text="Cylinder type" Margin="0,8,0,4" />
               <ComboBox ItemsSource="{Binding CylinderTypes}" DisplayMemberPath="Name" SelectedValuePath="Id" SelectedValue="{Binding SelectedTransferCylinderTypeId}" />
               <TextBlock Text="Condition" Margin="0,8,0,4" />
