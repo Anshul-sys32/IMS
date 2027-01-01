@@ -272,7 +272,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         await LoadCollectionAsync("/api/v1/truck-trips", "trips", TruckTrips, element => new TruckTripView {
             Id = element.GetProperty("id").GetString() ?? "",
             TripNumber = element.GetProperty("trip_number").GetString() ?? "",
-            Status = element.GetProperty("status").GetString() ?? ""
+            Status = element.GetProperty("status").GetString() ?? "",
+            DriverName = element.TryGetProperty("driver_name", out var driver) ? driver.GetString() ?? "" : ""
         });
     }
 
@@ -386,6 +387,7 @@ public sealed class TruckTripView
     public string Id { get; init; } = "";
     public string TripNumber { get; init; } = "";
     public string Status { get; init; } = "";
+    public string DriverName { get; init; } = "";
 }
 
 public sealed class LookupOption
