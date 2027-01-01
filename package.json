@@ -10,5 +10,6 @@
     "validate:migrations": "node services/api/scripts/validate-migrations.mjs"
   },
   "engines": { "node": ">=22" },
-  "packageManager": "npm@12.2.3"
+  "packageManager": "npm@12.2.3",
+  "overrides": { "ws": "^8.23.4" }
 }

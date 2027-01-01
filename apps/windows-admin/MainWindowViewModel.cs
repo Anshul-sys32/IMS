@@ -4,11 +4,13 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace IMS.WindowsAdmin;
 
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
+    private static readonly JsonSerializerOptions OmitNulls = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private readonly string _apiBaseUrl = (Environment.GetEnvironmentVariable("IMS_API_BASE_URL") ?? "http://127.0.0.1:8787").TrimEnd('/');
     private string _bearerToken = string.Empty;
@@ -67,7 +69,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             Status = "Session active";
             Message = $"{Balances.Count} authoritative balance records loaded.";
         }
-        catch (HttpRequestException)
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
         {
             Status = "API unavailable";
             Message = "The local or configured API could not be reached.";
@@ -94,40 +96,62 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     public async Task CreateConsignmentAsync()
     {
-        await PostJsonAsync("/api/v1/plant-consignments", JsonSerializer.Serialize(new { challan_reference = ChallanReference, expected_filled_quantity = ExpectedFilledQuantity, empty_quantity_dispatched = 0 }), "Consignment created.");
-        await LoadConsignmentsAsync();
+        if (await PostJsonAsync("/api/v1/plant-consignments", JsonSerializer.Serialize(new { challan_reference = string.IsNullOrWhiteSpace(ChallanReference) ? null : ChallanReference, expected_filled_quantity = ExpectedFilledQuantity, empty_quantity_dispatched = 0 }, OmitNulls), "Consignment created."))
+            await LoadConsignmentsAsync();
     }
 
     public async Task CreateTruckTripAsync()
     {
-        await PostJsonAsync("/api/v1/truck-trips", JsonSerializer.Serialize(new { trip_number = TripNumber, truck_location_id = TruckLocationId }), "Truck trip created.");
-        await LoadTruckTripsAsync();
+        if (await PostJsonAsync("/api/v1/truck-trips", JsonSerializer.Serialize(new { trip_number = TripNumber, truck_location_id = TruckLocationId }), "Truck trip created."))
+            await LoadTruckTripsAsync();
     }
 
     private async Task LoadCollectionAsync<T>(string path, string propertyName, ObservableCollection<T> collection, Func<JsonElement, T> factory)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, _apiBaseUrl + path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
-        using var response = await _http.SendAsync(request);
-        var body = await response.Content.ReadAsStringAsync();
-        if (!response.IsSuccessStatusCode) { Status = "Session denied"; Message = body; return; }
-        using var document = JsonDocument.Parse(body);
-        var rows = document.RootElement.GetProperty(propertyName);
-        collection.Clear();
-        foreach (var row in rows.EnumerateArray()) collection.Add(factory(row));
-        Status = "Session active";
-        Message = $"{collection.Count} operational records loaded.";
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, _apiBaseUrl + path);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
+            using var response = await _http.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode) { Status = "Session denied"; Message = body; return; }
+            using var document = JsonDocument.Parse(body);
+            var rows = document.RootElement.GetProperty(propertyName);
+            collection.Clear();
+            foreach (var row in rows.EnumerateArray()) collection.Add(factory(row));
+            Status = "Session active";
+            Message = $"{collection.Count} operational records loaded.";
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+        {
+            ReportUnreachable();
+        }
     }
 
-    private async Task PostJsonAsync(string path, string json, string successMessage)
+    private async Task<bool> PostJsonAsync(string path, string json, string successMessage)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:8787" + path);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
-        request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
-        using var response = await _http.SendAsync(request);
-        var body = await response.Content.ReadAsStringAsync();
-        Status = response.IsSuccessStatusCode ? "Operation accepted" : "Operation denied";
-        Message = response.IsSuccessStatusCode ? successMessage : body;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, _apiBaseUrl + path);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
+            request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+            using var response = await _http.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
+            Status = response.IsSuccessStatusCode ? "Operation accepted" : "Operation denied";
+            Message = response.IsSuccessStatusCode ? successMessage : body;
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+        {
+            ReportUnreachable();
+            return false;
+        }
+    }
+
+    private void ReportUnreachable()
+    {
+        Status = "API unavailable";
+        Message = "The configured API could not be reached. A create request may or may not have been received, so reload before retrying.";
     }
 
     private void OnPropertyChanged([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
