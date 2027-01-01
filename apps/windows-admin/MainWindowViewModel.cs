@@ -25,6 +25,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ObservableCollection<LookupOption> Locations { get; } = [];
     public ObservableCollection<LookupOption> CylinderTypes { get; } = [];
     public ObservableCollection<ActivityView> Activity { get; } = [];
+    public ObservableCollection<DispatchLineView> DispatchLines { get; } = [new DispatchLineView()];
     public string DisplayName { get; private set; } = "";
     public string Role { get; private set; } = "";
     public string SelectedAdjustmentLocationId { get; set; } = "";
@@ -278,11 +279,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             await LoadConsignmentsAsync();
     }
 
+    public void AddDispatchLine() => DispatchLines.Add(new DispatchLineView());
+
     public async Task CreateTruckTripAsync()
     {
+        var dispatchLines = DispatchLines.Where(line => !string.IsNullOrWhiteSpace(line.CylinderTypeId) && line.Quantity > 0).ToArray();
         if (string.IsNullOrWhiteSpace(TripNumber) || string.IsNullOrWhiteSpace(SourceLocationId) ||
-            string.IsNullOrWhiteSpace(TruckLocationId) || string.IsNullOrWhiteSpace(DriverUserId) ||
-            string.IsNullOrWhiteSpace(DispatchCylinderTypeId) || DispatchQuantity <= 0)
+            string.IsNullOrWhiteSpace(TruckLocationId) || string.IsNullOrWhiteSpace(DriverUserId) || dispatchLines.Length == 0)
         {
             Status = "Dispatch incomplete";
             Message = "Trip number, outer godown, truck, staff user ID, cylinder type and positive quantity are required.";
@@ -294,12 +297,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             truck_location_id = TruckLocationId,
             driver_user_id = DriverUserId,
             note = string.IsNullOrWhiteSpace(DispatchNote) ? null : DispatchNote,
-            lines = new[] { new { cylinder_type_id = DispatchCylinderTypeId, quantity = DispatchQuantity } }
+            lines = dispatchLines.Select(line => new { cylinder_type_id = line.CylinderTypeId, quantity = line.Quantity }).ToArray()
         }, OmitNulls);
         if (await PostJsonAsync("/api/v1/truck-trips", payload, "Truck dispatch posted; stock moved to the truck."))
         {
             DispatchQuantity = 0;
             DispatchNote = "";
+            DispatchLines.Clear();
+            DispatchLines.Add(new DispatchLineView());
             OnPropertyChanged(nameof(DispatchQuantity));
             OnPropertyChanged(nameof(DispatchNote));
             await LoadTruckTripsAsync();
@@ -397,4 +402,10 @@ public sealed class ActivityView
     public int Quantity { get; init; }
     public string Timestamp { get; init; } = "";
     public string Note { get; init; } = "";
+}
+
+public sealed class DispatchLineView
+{
+    public string CylinderTypeId { get; set; } = "";
+    public int Quantity { get; set; }
 }
