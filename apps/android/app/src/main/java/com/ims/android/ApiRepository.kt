@@ -175,16 +175,17 @@ class ApiRepository(context: Context) {
         }
     }
 
-    fun submitTripReport(tripId: String, lines: List<JSONObject>, note: String): JSONObject {
+    fun syncTripReport(tripId: String, payloadJson: String): JSONObject {
         val token = bearerToken ?: throw IOException("Not authenticated")
-        val body = JSONObject().put("lines", org.json.JSONArray().also { array -> lines.forEach(array::put) })
-        if (note.isNotBlank()) body.put("note", note.trim())
         val request = Request.Builder().url("$baseUrl/api/v1/truck-trips/$tripId/reconcile")
             .header("Authorization", "Bearer $token")
-            .post(body.toString().toRequestBody(json)).build()
+            .post(payloadJson.toRequestBody(json)).build()
         return client.newCall(request).execute().use { response ->
             val responseBody = JSONObject(response.body?.string().orEmpty())
-            if (!response.isSuccessful) throw IOException(responseBody.optJSONObject("error")?.optString("message") ?: "Return report failed")
+            if (!response.isSuccessful) {
+                val message = responseBody.optJSONObject("error")?.optString("message") ?: "Return report failed"
+                throw ApiHttpException(response.code, message)
+            }
             responseBody
         }
     }
@@ -251,3 +252,5 @@ class ApiRepository(context: Context) {
         }
     }
 }
+
+class ApiHttpException(val statusCode: Int, message: String) : IOException(message)
