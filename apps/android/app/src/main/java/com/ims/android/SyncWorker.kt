@@ -10,9 +10,29 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         val repository = ApiRepository(applicationContext)
         val db = ImsDatabase.get(applicationContext)
         val entries = db.syncQueueDao().pendingEntries()
-        if (entries.isEmpty()) return Result.success()
+        val reports = db.tripReportQueueDao().pendingEntries()
+        if (entries.isEmpty() && reports.isEmpty()) return Result.success()
 
         var failed = false
+        for (report in reports) {
+            val now = Instant.now().toString()
+            try {
+                repository.syncTripReport(report.tripId, report.payloadJson)
+                db.tripReportQueueDao().update(report.copy(status = "ACCEPTED", lastAttemptAt = now, retryCount = report.retryCount + 1, rejectionReason = null))
+            } catch (error: ApiHttpException) {
+                val retryable = error.statusCode >= 500 || error.statusCode == 408 || error.statusCode == 429
+                db.tripReportQueueDao().update(report.copy(
+                    status = if (retryable) "PENDING" else "REJECTED",
+                    lastAttemptAt = now,
+                    retryCount = report.retryCount + 1,
+                    rejectionReason = error.message
+                ))
+                if (retryable) failed = true
+            } catch (error: Exception) {
+                failed = true
+                db.tripReportQueueDao().update(report.copy(status = "PENDING", lastAttemptAt = now, retryCount = report.retryCount + 1, rejectionReason = error.message))
+            }
+        }
         for (entry in entries) {
             val sync = repository.sync(entry.payloadJson)
             val now = Instant.now().toString()
