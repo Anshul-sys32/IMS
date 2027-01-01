@@ -119,4 +119,38 @@ describe('stock accounting on D1', () => {
     const row = await db.prepare(`SELECT COUNT(*) AS n FROM inventory_ledger WHERE server_sequence IS NOT NULL`).first<{ n: number }>();
     expect(row?.n).toBe(1);
   });
+  it('dispatches mixed stock to an assigned staff member and posts an idempotent field return', async () => {
+    const dispatch = await post('admin', '/api/v1/truck-trips', {
+      trip_number: 'FIELD-001',
+      source_location_id: 'synthetic-outer',
+      truck_location_id: 'synthetic-truck',
+      driver_user_id: 'synthetic-user',
+      lines: [{ cylinder_type_id: cylinder, quantity: 4 }],
+      note: 'Morning route'
+    });
+    expect(dispatch.status).toBe(201);
+    const tripId = dispatch.body.trip.id as string;
+    expect(await quantity('synthetic-outer')).toBe(6);
+    expect(await quantity('synthetic-truck')).toBe(4);
+
+    const report = {
+      report_id: crypto.randomUUID(),
+      lines: [{ cylinder_type_id: cylinder, quantity_sold: 2, good_empty_returned: 2, damaged_empty_returned: 1 }],
+      note: 'Route completed'
+    };
+    const returned = await post('staff', `/api/v1/truck-trips/${tripId}/reconcile`, report);
+    expect(returned.status).toBe(200);
+    expect(returned.body.status).toBe('CLOSED');
+    expect(await quantity('synthetic-outer')).toBe(8);
+    expect(await quantity('synthetic-truck')).toBe(0);
+    const empty = await db.prepare("SELECT quantity FROM inventory_balances WHERE location_id = 'synthetic-outer' AND cylinder_type_id = ? AND inventory_state = 'EMPTY_GOOD'").bind(cylinder).first<{ quantity: number }>();
+    const damaged = await db.prepare("SELECT quantity FROM inventory_balances WHERE location_id = 'synthetic-outer' AND cylinder_type_id = ? AND inventory_state = 'EMPTY_DAMAGED'").bind(cylinder).first<{ quantity: number }>();
+    expect(empty?.quantity).toBe(2);
+    expect(damaged?.quantity).toBe(1);
+
+    expect((await post('staff', `/api/v1/truck-trips/${tripId}/reconcile`, report)).body.already_processed).toBe(true);
+    expect((await post('staff', `/api/v1/truck-trips/${tripId}/reconcile`, { ...report, report_id: crypto.randomUUID() })).status).toBe(409);
+    expect((await post('staff', '/api/v1/inventory/transfers', { source_location_id: 'synthetic-outer', destination_location_id: 'outer-2', cylinder_type_id: cylinder, inventory_state: 'FILLED_GOOD', quantity: 1 })).status).toBe(403);
+  });
+
 });
