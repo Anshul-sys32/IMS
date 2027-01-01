@@ -138,9 +138,12 @@ describe('stock accounting on D1', () => {
       lines: [{ cylinder_type_id: cylinder, quantity_sold: 2, good_empty_returned: 2, damaged_empty_returned: 1 }],
       note: 'Route completed'
     };
-    const returned = await post('staff', `/api/v1/truck-trips/${tripId}/reconcile`, report);
-    expect(returned.status).toBe(200);
-    expect(returned.body.status).toBe('CLOSED');
+    const returns = await Promise.all([
+      post('staff', `/api/v1/truck-trips/${tripId}/reconcile`, report),
+      post('staff', `/api/v1/truck-trips/${tripId}/reconcile`, report)
+    ]);
+    expect(returns.map(result => result.status)).toEqual([200, 200]);
+    expect(returns.every(result => result.body.status === 'CLOSED')).toBe(true);
     expect(await quantity('synthetic-outer')).toBe(8);
     expect(await quantity('synthetic-truck')).toBe(0);
     const empty = await db.prepare("SELECT quantity FROM inventory_balances WHERE location_id = 'synthetic-outer' AND cylinder_type_id = ? AND inventory_state = 'EMPTY_GOOD'").bind(cylinder).first<{ quantity: number }>();
