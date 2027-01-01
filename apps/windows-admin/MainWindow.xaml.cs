@@ -35,4 +35,19 @@ public partial class MainWindow : Window
     {
         if (DataContext is MainWindowViewModel viewModel) await viewModel.LoadTruckTripsAsync();
     }
+
+    private async void CreateStockAdjustment_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel viewModel) await viewModel.CreateStockAdjustmentAsync();
+    }
+
+    private async void TransferStock_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel viewModel) await viewModel.TransferStockAsync();
+    }
+
+    private async void LoadActivity_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel viewModel) await viewModel.LoadActivityAsync();
+    }
 }
