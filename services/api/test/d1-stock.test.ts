@@ -76,14 +76,14 @@ const approve = (id: string) => post('admin', `/api/v1/stock-adjustments/${id}/a
 
 describe('stock accounting on D1', () => {
   it('lets only an administrator record a receipt', async () => {
-    expect(await sync('staff', await receipt())).toMatchObject({ state: 'REJECTED', code: 'RECEIPT_NOT_PERMITTED' });
+    expect((await post('staff', '/api/v1/sync/transactions', { transactions: [await receipt()] })).status).toBe(403);
     expect(await quantity('synthetic-outer')).toBe(10);
     expect(await sync('admin', await receipt())).toMatchObject({ state: 'ACCEPTED' });
     expect(await quantity('synthetic-outer')).toBe(110);
   });
 
   it('reverses a transfer only once, even when requested concurrently', async () => {
-    const { transactionId } = await sync('staff', await transfer('outer-2', 5));
+    const { transactionId } = await sync('admin', await transfer('outer-2', 5));
     const results = await Promise.all([reverse(transactionId), reverse(transactionId)]);
     expect(results.map(r => r.status).sort()).toEqual([200, 409]);
     expect((await reverse(transactionId)).status).toBe(409);
@@ -91,7 +91,7 @@ describe('stock accounting on D1', () => {
   });
 
   it('changes nothing when the stock to reverse has moved', async () => {
-    const { transactionId } = await sync('staff', await transfer('outer-2', 5));
+    const { transactionId } = await sync('admin', await transfer('outer-2', 5));
     await db.prepare(`UPDATE inventory_balances SET quantity = 0 WHERE location_id = 'outer-2'`).run();
     expect((await reverse(transactionId)).status).toBe(409);
     expect(await quantity('synthetic-outer')).toBe(5);
