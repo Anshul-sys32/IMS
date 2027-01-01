@@ -16,7 +16,7 @@ Enrollment codes and authentication challenges are single-use and have short exp
 2. The Android app generates an asymmetric keypair with the private key in Android Keystore.
 3. The app submits the public key with the one-time enrollment code.
 4. The backend binds the public key to the server-authorized user and a pending device record.
-5. An administrator approves the device before it can authenticate.
+5. An administrator approves the device before it can authenticate. Only a pending device can be approved, so a revoked or lost device stays blocked. Only a master admin can enroll, approve or revoke a master admin's device.
 6. Later calls prove key possession to obtain a short-lived bearer session.
 
 Enrollment completion and challenge consumption are guarded against concurrent replay. QR codes never contain permanent AES secrets or reusable credentials.
