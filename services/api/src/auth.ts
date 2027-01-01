@@ -3,7 +3,7 @@ export type Role = 'MASTER_ADMIN' | 'ADMIN' | 'STAFF' | 'DRIVER';
 const rolePermissions: Record<Role, ReadonlySet<string>> = {
   MASTER_ADMIN: new Set(['inventory:*','inventory:adjust','inventory:approve','devices:*','users:*','audit:*','reports:*','trips:*','consignments:*','attachments:*']),
   ADMIN: new Set(['inventory:*','inventory:adjust','inventory:approve','devices:read','devices:manage','users:read','audit:read','reports:*','trips:*','consignments:*','attachments:*']),
-  STAFF: new Set(['inventory:read','inventory:outer-godown','consignments:read','trips:read','trips:assigned','trips:reconcile']),
+  STAFF: new Set(['inventory:read','inventory:outer-godown','trips:read','trips:assigned','trips:reconcile']),
   DRIVER: new Set(['inventory:read','trips:read','trips:assigned','trips:reconcile'])
 };
 
