@@ -8,7 +8,7 @@ import {
 } from '../../../packages/api-contracts/src/index.js';
 import { D1InventoryRepository } from './d1-inventory.js';
 import { canonicalPayloadHash, InventoryService } from './inventory.js';
-import { hasPermission, parseP256PublicJwk, resolveBearerIdentity, sha256Hex, verifyP256Signature } from './auth.js';
+import { hasPermission, parseP256PublicJwk, resolveBearerIdentity, sha256Hex, verifyP256Signature, type Role } from './auth.js';
 import { z } from 'zod';
 
 interface Env {
@@ -402,6 +402,13 @@ app.notFound(context => context.json({
   }
 }, 404));
 
+// Devices are credentials for their user, so only a master admin may manage a master admin's devices.
+async function outranks(db: D1Database, actorRole: Role, targetUserId: string): Promise<boolean> {
+  if (actorRole === 'MASTER_ADMIN') return false;
+  const target = await db.prepare(`SELECT r.name AS role_name FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?`).bind(targetUserId).first<{ role_name: string }>();
+  return target?.role_name === 'MASTER_ADMIN';
+}
+
 const deviceEnrollmentCreateSchema = z.object({
   user_id: z.string().min(1),
   device_name: z.string().min(1).max(200).default('Provisioned device'),
@@ -423,6 +430,8 @@ app.post('/api/v1/device-enrollments', async context => {
 
   const targetUser = await context.env.DB.prepare(`SELECT id, status FROM users WHERE id = ?`).bind(parsed.data.user_id).first<{ id: string; status: string }>();
   if (!targetUser || targetUser.status !== 'ACTIVE') return context.json({ error: { code: 'USER_NOT_ACTIVE', message: 'The target user is not active.', request_id: context.res.headers.get('x-request-id') } }, 404);
+
+  if (await outranks(context.env.DB, identity.role, parsed.data.user_id)) return context.json({ error: { code: 'FORBIDDEN', message: 'Only a master admin may manage a master admin\'s devices.', request_id: context.res.headers.get('x-request-id') } }, 403);
 
   const enrollmentId = crypto.randomUUID();
   const code = crypto.randomUUID().replaceAll('-', '');
@@ -502,9 +511,11 @@ app.post('/api/v1/device-enrollments/:id/approve', async context => {
   const deviceId = identity?.deviceId ?? '';
   if (!identity || !hasPermission(identity.role, 'devices:manage')) return context.json({ error: { code: 'FORBIDDEN', message: 'Device approval is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   const enrollmentId = context.req.param('id');
-  const enrollment = await context.env.DB.prepare(`SELECT id, device_id FROM device_enrollments WHERE id = ? AND status = 'USED'`).bind(enrollmentId).first<{ id: string; device_id: string | null }>();
+  const enrollment = await context.env.DB.prepare(`SELECT id, device_id, user_id FROM device_enrollments WHERE id = ? AND status = 'USED'`).bind(enrollmentId).first<{ id: string; device_id: string | null; user_id: string }>();
   if (!enrollment?.device_id) return context.json({ error: { code: 'NOT_FOUND', message: 'Completed enrollment not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
-  await context.env.DB.prepare(`UPDATE devices SET status = 'ACTIVE', registered_at = ? WHERE id = ?`).bind(new Date().toISOString(), enrollment.device_id).run();
+  if (await outranks(context.env.DB, identity.role, enrollment.user_id)) return context.json({ error: { code: 'FORBIDDEN', message: 'Only a master admin may manage a master admin\'s devices.', request_id: context.res.headers.get('x-request-id') } }, 403);
+  const approval = await context.env.DB.prepare(`UPDATE devices SET status = 'ACTIVE', registered_at = ? WHERE id = ? AND status = 'PENDING'`).bind(new Date().toISOString(), enrollment.device_id).run();
+  if (approval.meta.changes < 1) return context.json({ error: { code: 'DEVICE_NOT_PENDING', message: 'Only a pending device can be approved.', request_id: context.res.headers.get('x-request-id') } }, 409);
   await context.env.DB.prepare(`
     INSERT INTO audit_logs (id, actor_user_id, device_id, action, entity_type, entity_id, request_id, outcome)
     VALUES (?, ?, ?, 'DEVICE_APPROVED', 'device', ?, ?, 'ACCEPTED')
@@ -597,8 +608,9 @@ app.post('/api/v1/devices/:id/revoke', async context => {
     return context.json({ error: { code: 'FORBIDDEN', message: 'Device revocation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
   }
   const deviceId = context.req.param('id');
-  const device = await context.env.DB.prepare(`SELECT id, status FROM devices WHERE id = ?`).bind(deviceId).first<{ id: string; status: string }>();
+  const device = await context.env.DB.prepare(`SELECT id, status, user_id FROM devices WHERE id = ?`).bind(deviceId).first<{ id: string; status: string; user_id: string }>();
   if (!device) return context.json({ error: { code: 'NOT_FOUND', message: 'Device not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
+  if (await outranks(context.env.DB, identity.role, device.user_id)) return context.json({ error: { code: 'FORBIDDEN', message: 'Only a master admin may manage a master admin\'s devices.', request_id: context.res.headers.get('x-request-id') } }, 403);
 
   const now = new Date().toISOString();
   await context.env.DB.batch([
