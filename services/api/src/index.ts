@@ -237,6 +237,47 @@ app.get('/api/v1/inventory/balances', async context => {
   return context.json({ balances: result.results });
 });
 
+app.post('/api/v1/inventory/transfers', async context => {
+  const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
+  if (!identity || !hasPermission(identity.role, 'inventory:submit') || identity.role === 'STAFF' || identity.role === 'DRIVER') {
+    return context.json({ error: { code: 'FORBIDDEN', message: 'Only administrators can transfer stock between godowns.' } }, 403);
+  }
+  const schema = z.object({
+    source_location_id: z.string().min(1),
+    destination_location_id: z.string().min(1),
+    cylinder_type_id: z.string().min(1),
+    inventory_state: z.enum(['FILLED_GOOD','EMPTY_GOOD','FILLED_DAMAGED','EMPTY_DAMAGED']),
+    quantity: z.number().int().positive(),
+    note: z.string().max(1000).optional()
+  }).refine(value => value.source_location_id !== value.destination_location_id);
+  const parsed = schema.safeParse(await context.req.json().catch(() => null));
+  if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid stock transfer.', details: parsed.error.flatten() } }, 400);
+  const locations = await context.env.DB.prepare("SELECT id, location_type FROM locations WHERE id IN (?, ?) AND active = 1")
+    .bind(parsed.data.source_location_id, parsed.data.destination_location_id).all<{ id: string; location_type: string }>();
+  if (locations.results.length !== 2 || locations.results.some(location => !['INNER_GODOWN','OUTER_GODOWN'].includes(location.location_type))) {
+    return context.json({ error: { code: 'INVALID_GODOWN', message: 'Transfers must be between active inner and outer godowns.' } }, 400);
+  }
+  const clientTxId = crypto.randomUUID();
+  const transaction = {
+    client_tx_id: clientTxId,
+    payload_hash: '',
+    transaction_type: 'TRANSFER' as const,
+    cylinder_type_id: parsed.data.cylinder_type_id,
+    inventory_state_before: parsed.data.inventory_state,
+    inventory_state_after: parsed.data.inventory_state,
+    source_location_id: parsed.data.source_location_id,
+    destination_location_id: parsed.data.destination_location_id,
+    quantity: parsed.data.quantity,
+    client_timestamp: new Date().toISOString(),
+    reason: parsed.data.note?.trim() || 'Administrator godown transfer'
+  };
+  const hash = await canonicalPayloadHash(transaction);
+  const result = await new InventoryService(new D1InventoryRepository(context.env.DB))
+    .submit({ ...transaction, payload_hash: hash }, identity.deviceId);
+  if (result.state !== 'ACCEPTED') return context.json({ error: { code: result.code, message: result.reason } }, 409);
+  return context.json({ transaction_id: result.transactionId, state: result.state, server_sequence: result.serverSequence }, 201);
+});
+
 app.post('/api/v1/plant-consignments', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity || !hasPermission(identity.role, 'consignments:create')) return context.json({ error: { code: 'FORBIDDEN', message: 'Consignment creation is not permitted.', request_id: context.res.headers.get('x-request-id') } }, 403);
@@ -295,7 +336,7 @@ app.post('/api/v1/truck-trips', async context => {
   const source = await db.prepare("SELECT id FROM locations WHERE id = ? AND active = 1 AND location_type = 'OUTER_GODOWN'").bind(parsed.data.source_location_id).first();
   const truck = await db.prepare("SELECT id, parent_location_id FROM locations WHERE id = ? AND active = 1 AND location_type = 'TRUCK'").bind(parsed.data.truck_location_id).first<{ id: string; parent_location_id: string | null }>();
   const driver = await db.prepare("SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ? AND u.status = 'ACTIVE' AND r.name IN ('STAFF','DRIVER')").bind(parsed.data.driver_user_id).first();
-  if (!source || !truck || !driver || (truck.parent_location_id && truck.parent_location_id !== parsed.data.source_location_id)) {
+  if (!source || !truck || !driver || truck.parent_location_id !== parsed.data.source_location_id) {
     return context.json({ error: { code: 'INVALID_DISPATCH_ASSIGNMENT', message: 'Select an active outer godown, a truck belonging to it, and an active field staff member.' } }, 400);
   }
   const duplicate = await db.prepare('SELECT id FROM truck_trips WHERE trip_number = ?').bind(parsed.data.trip_number).first();
