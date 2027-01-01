@@ -585,11 +585,12 @@ app.get('/api/v1/sync/transactions', async context => {
                reason, reference_type, reference_id, attachment_id
         FROM inventory_ledger
         WHERE server_sequence > ?
+          AND user_id = ?
           AND (source_location_id IN (SELECT id FROM locations WHERE location_type = 'OUTER_GODOWN')
             OR destination_location_id IN (SELECT id FROM locations WHERE location_type = 'OUTER_GODOWN'))
         ORDER BY server_sequence ASC
         LIMIT ?
-      `).bind(requestedCursor, limit).all()
+      `).bind(requestedCursor, identity.userId, limit).all()
     : await context.env.DB.prepare(`
         SELECT transaction_id, client_tx_id, transaction_type, cylinder_type_id,
                source_location_id, destination_location_id, quantity,
