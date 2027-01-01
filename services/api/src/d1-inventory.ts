@@ -126,19 +126,19 @@ export class D1InventoryRepository implements InventoryRepository {
       statements.push(this.db.prepare(`
         INSERT INTO inventory_balances (
           location_id, cylinder_type_id, inventory_state, quantity, updated_at
-        ) VALUES (?, ?, ?, ?, ?)
+        )
+        SELECT ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ? AND client_tx_id = ?)
         ON CONFLICT(location_id, cylinder_type_id, inventory_state)
-        DO UPDATE SET quantity = quantity + ?, updated_at = ?
-        WHERE EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ?)
+        DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = excluded.updated_at
       `).bind(
         transaction.destination_location_id,
         transaction.cylinder_type_id,
         transaction.inventory_state_after,
         transaction.quantity,
         now,
-        transaction.quantity,
-        now,
-        transactionId
+        transactionId,
+        transaction.client_tx_id
       ));
     }
 
@@ -148,7 +148,7 @@ export class D1InventoryRepository implements InventoryRepository {
         state, server_sequence, received_at, accepted_at
       )
       SELECT ?, ?, ?, ?, 'ACCEPTED', ?, ?, ?
-      WHERE EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ?)
+      WHERE EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ? AND client_tx_id = ?)
     `).bind(
       transaction.client_tx_id,
       transactionId,
@@ -157,7 +157,8 @@ export class D1InventoryRepository implements InventoryRepository {
       serverSequence,
       now,
       now,
-      transactionId
+      transactionId,
+      transaction.client_tx_id
     ));
 
     const results = await this.db.batch(statements);

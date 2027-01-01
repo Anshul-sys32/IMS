@@ -97,6 +97,10 @@ app.post('/api/v1/sync/transactions', async context => {
       results.push({ client_tx_id: transaction.client_tx_id, state: 'REJECTED', code: identity.role === 'STAFF' ? 'OUTER_GODOWN_SCOPE_ONLY' : 'INVALID_LOCATION', reason: locationError ?? 'At least one valid inventory location is required.' });
       continue;
     }
+    if (transaction.transaction_type === 'RECEIPT' && !hasPermission(identity.role, 'inventory:approve')) {
+      results.push({ client_tx_id: transaction.client_tx_id, state: 'REJECTED', code: 'RECEIPT_NOT_PERMITTED', reason: 'Only an administrator can record a stock receipt.' });
+      continue;
+    }
     const serverHash = await canonicalPayloadHash(transaction);
     if (transaction.payload_hash !== serverHash) {
       await repository.submitRejected(
@@ -682,19 +686,31 @@ app.post('/api/v1/stock-adjustments/:id/approve', async context => {
 
   const now = new Date().toISOString();
   const transactionId = crypto.randomUUID();
-  if (adjustment.adjustment_quantity > 0) {
-    await context.env.DB.batch([
-      context.env.DB.prepare(`INSERT INTO inventory_balances (location_id, cylinder_type_id, inventory_state, quantity, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(location_id, cylinder_type_id, inventory_state) DO UPDATE SET quantity = quantity + ?, updated_at = ?`).bind(adjustment.location_id, adjustment.cylinder_type_id, adjustment.inventory_state, adjustment.adjustment_quantity, now, adjustment.adjustment_quantity, now),
-      context.env.DB.prepare(`INSERT INTO inventory_ledger (transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id, inventory_state_before, inventory_state_after, destination_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, reason) VALUES (?, ?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(transactionId, crypto.randomUUID(), await sha256Hex(id + ':' + transactionId), adjustment.cylinder_type_id, adjustment.inventory_state, adjustment.inventory_state, adjustment.location_id, adjustment.adjustment_quantity, identity.userId, identity.deviceId, now, now, adjustment.reason),
-      context.env.DB.prepare(`UPDATE stock_adjustments SET status = 'POSTED', approved_by = ?, posted_transaction_id = ? WHERE id = ?`).bind(identity.userId, transactionId, id)
-    ]);
-  } else {
-    const quantity = Math.abs(adjustment.adjustment_quantity);
-    await context.env.DB.batch([
-      context.env.DB.prepare(`UPDATE inventory_balances SET quantity = quantity - ?, updated_at = ? WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = ? AND quantity >= ?`).bind(quantity, now, adjustment.location_id, adjustment.cylinder_type_id, adjustment.inventory_state, quantity),
-      context.env.DB.prepare(`INSERT INTO inventory_ledger (transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id, inventory_state_before, inventory_state_after, source_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, reason) SELECT ?, ?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT changes()) = 1`).bind(transactionId, crypto.randomUUID(), await sha256Hex(id + ':' + transactionId), adjustment.cylinder_type_id, adjustment.inventory_state, adjustment.inventory_state, adjustment.location_id, quantity, identity.userId, identity.deviceId, now, now, adjustment.reason),
-      context.env.DB.prepare(`UPDATE stock_adjustments SET status = 'POSTED', approved_by = ?, posted_transaction_id = ? WHERE id = ? AND EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ?)`).bind(identity.userId, transactionId, id, transactionId)
-    ]);
+  const db = context.env.DB;
+  const sequence = await new D1InventoryRepository(db).nextSequence();
+  const quantity = Math.abs(adjustment.adjustment_quantity);
+  const increase = adjustment.adjustment_quantity > 0;
+  const pending = `EXISTS (SELECT 1 FROM stock_adjustments WHERE id = ? AND status = 'PENDING')`;
+  const posted = `EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ?)`;
+  const ledger = db.prepare(`
+    INSERT INTO inventory_ledger (transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id, inventory_state_before, inventory_state_after, source_location_id, destination_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, server_sequence, reason)
+    SELECT ?, ?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    WHERE ${increase ? pending : '(SELECT changes()) = 1'}
+  `).bind(transactionId, crypto.randomUUID(), await sha256Hex(id + ':' + transactionId), adjustment.cylinder_type_id, adjustment.inventory_state, adjustment.inventory_state, increase ? null : adjustment.location_id, increase ? adjustment.location_id : null, quantity, identity.userId, identity.deviceId, now, now, sequence, adjustment.reason, ...(increase ? [id] : []));
+  const close = db.prepare(`UPDATE stock_adjustments SET status = 'POSTED', approved_by = ?, posted_transaction_id = ? WHERE id = ? AND status = 'PENDING' AND ${posted}`).bind(identity.userId, transactionId, id, transactionId);
+  const results = await db.batch(increase
+    ? [
+        ledger,
+        db.prepare(`INSERT INTO inventory_balances (location_id, cylinder_type_id, inventory_state, quantity, updated_at) SELECT ?, ?, ?, ?, ? WHERE ${posted} ON CONFLICT(location_id, cylinder_type_id, inventory_state) DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = excluded.updated_at`).bind(adjustment.location_id, adjustment.cylinder_type_id, adjustment.inventory_state, quantity, now, transactionId),
+        close
+      ]
+    : [
+        db.prepare(`UPDATE inventory_balances SET quantity = quantity - ?, updated_at = ? WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = ? AND quantity >= ? AND ${pending}`).bind(quantity, now, adjustment.location_id, adjustment.cylinder_type_id, adjustment.inventory_state, quantity, id),
+        ledger,
+        close
+      ]);
+  if ((results[increase ? 0 : 1]?.meta.changes ?? 0) !== 1) {
+    return context.json({ error: { code: 'ADJUSTMENT_NOT_POSTED', message: 'No stock was changed: the balance is insufficient or the adjustment was already processed.', request_id: context.res.headers.get('x-request-id') } }, 409);
   }
   return context.json({ stock_adjustment_id: id, status: 'POSTED', transaction_id: transactionId });
 });
@@ -706,15 +722,23 @@ app.post('/api/v1/inventory/transactions/:id/reverse', async context => {
   if (!parsed.success) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Invalid reversal payload.', details: parsed.error.flatten(), request_id: context.res.headers.get('x-request-id') } }, 400);
   const originalId = context.req.param('id');
   if (originalId !== parsed.data.transaction_id) return context.json({ error: { code: 'VALIDATION_ERROR', message: 'Transaction ID mismatch.', request_id: context.res.headers.get('x-request-id') } }, 400);
-  const original = await context.env.DB.prepare(`SELECT * FROM inventory_ledger WHERE transaction_id = ?`).bind(originalId).first<{ cylinder_type_id: string; source_location_id: string | null; destination_location_id: string | null; quantity: number; inventory_state_before: string | null; inventory_state_after: string | null }>();
+  const original = await context.env.DB.prepare(`SELECT * FROM inventory_ledger WHERE transaction_id = ?`).bind(originalId).first<{ transaction_type: string; cylinder_type_id: string; source_location_id: string | null; destination_location_id: string | null; quantity: number; inventory_state_before: string | null; inventory_state_after: string | null }>();
   if (!original) return context.json({ error: { code: 'NOT_FOUND', message: 'Inventory transaction not found.', request_id: context.res.headers.get('x-request-id') } }, 404);
+  if (original.transaction_type === 'REVERSAL') return context.json({ error: { code: 'REVERSAL_NOT_REVERSIBLE', message: 'A reversal cannot itself be reversed.', request_id: context.res.headers.get('x-request-id') } }, 409);
   const reversalId = crypto.randomUUID();
   const now = new Date().toISOString();
+  const db = context.env.DB;
+  const sequence = await new D1InventoryRepository(db).nextSequence();
+  const notReversed = `NOT EXISTS (SELECT 1 FROM inventory_ledger WHERE reversal_of_transaction_id = ?)`;
   const statements: D1PreparedStatement[] = [];
-  if (original.source_location_id) statements.push(context.env.DB.prepare(`UPDATE inventory_balances SET quantity = quantity + ?, updated_at = ? WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = ?`).bind(original.quantity, now, original.source_location_id, original.cylinder_type_id, original.inventory_state_before));
-  if (original.destination_location_id) statements.push(context.env.DB.prepare(`UPDATE inventory_balances SET quantity = quantity - ?, updated_at = ? WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = ? AND quantity >= ?`).bind(original.quantity, now, original.destination_location_id, original.cylinder_type_id, original.inventory_state_after, original.quantity));
-  statements.push(context.env.DB.prepare(`INSERT INTO inventory_ledger (transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id, inventory_state_before, inventory_state_after, source_location_id, destination_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, reason, reversal_of_transaction_id) SELECT ?, ?, ?, 'REVERSAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT changes()) = 1`).bind(reversalId, crypto.randomUUID(), await sha256Hex(originalId + ':' + reversalId), original.cylinder_type_id, original.inventory_state_after, original.inventory_state_before, original.destination_location_id, original.source_location_id, original.quantity, identity.userId, identity.deviceId, now, now, parsed.data.reason, originalId));
-  await context.env.DB.batch(statements);
+  if (original.destination_location_id) statements.push(db.prepare(`UPDATE inventory_balances SET quantity = quantity - ?, updated_at = ? WHERE location_id = ? AND cylinder_type_id = ? AND inventory_state = ? AND quantity >= ? AND ${notReversed}`).bind(original.quantity, now, original.destination_location_id, original.cylinder_type_id, original.inventory_state_after, original.quantity, originalId));
+  const ledgerIndex = statements.length;
+  statements.push(db.prepare(`INSERT INTO inventory_ledger (transaction_id, client_tx_id, payload_hash_sha256, transaction_type, cylinder_type_id, inventory_state_before, inventory_state_after, source_location_id, destination_location_id, quantity, user_id, device_id, server_timestamp, client_timestamp, server_sequence, reason, reversal_of_transaction_id) SELECT ?, ?, ?, 'REVERSAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${original.destination_location_id ? '(SELECT changes()) = 1' : notReversed}`).bind(reversalId, crypto.randomUUID(), await sha256Hex(originalId + ':' + reversalId), original.cylinder_type_id, original.inventory_state_after, original.inventory_state_before, original.destination_location_id, original.source_location_id, original.quantity, identity.userId, identity.deviceId, now, now, sequence, parsed.data.reason, originalId, ...(original.destination_location_id ? [] : [originalId])));
+  if (original.source_location_id) statements.push(db.prepare(`INSERT INTO inventory_balances (location_id, cylinder_type_id, inventory_state, quantity, updated_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM inventory_ledger WHERE transaction_id = ?) ON CONFLICT(location_id, cylinder_type_id, inventory_state) DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = excluded.updated_at`).bind(original.source_location_id, original.cylinder_type_id, original.inventory_state_before, original.quantity, now, reversalId));
+  const results = await db.batch(statements);
+  if ((results[ledgerIndex]?.meta.changes ?? 0) !== 1) {
+    return context.json({ error: { code: 'REVERSAL_NOT_POSTED', message: 'No stock was changed: the transaction was already reversed or the stock has since moved.', request_id: context.res.headers.get('x-request-id') } }, 409);
+  }
   return context.json({ reversal_transaction_id: reversalId, reverses: originalId, status: 'POSTED' });
 });
 
