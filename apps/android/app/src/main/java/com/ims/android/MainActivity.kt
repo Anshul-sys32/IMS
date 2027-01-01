@@ -17,6 +17,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.json.JSONException
+import java.io.IOException
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -41,13 +43,17 @@ class MainActivity : ComponentActivity() {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
                                 lifecycleScope.launch(Dispatchers.IO) {
-                                    val deviceId = repository.completeEnrollment(enrollmentCode.trim(), android.os.Build.MODEL)
-                                    status = if (deviceId != null) "Device registered; administrator approval required" else "Enrollment failed"
+                                    status = reportingNetworkErrors {
+                                        val deviceId = repository.completeEnrollment(enrollmentCode.trim(), android.os.Build.MODEL)
+                                        if (deviceId != null) "Device registered; administrator approval required" else "Enrollment failed"
+                                    }
                                 }
                             }) { Text("Enroll") }
                             Button(onClick = {
                                 lifecycleScope.launch(Dispatchers.IO) {
-                                    status = if (repository.authenticate() != null) "Authenticated" else "Authentication failed"
+                                    status = reportingNetworkErrors {
+                                        if (repository.authenticate() != null) "Authenticated" else "Authentication failed"
+                                    }
                                 }
                             }) { Text("Authenticate") }
                         }
@@ -97,6 +103,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun reportingNetworkErrors(call: () -> String): String = try {
+        call()
+    } catch (error: IOException) {
+        "Cannot reach the server. Check your connection and try again."
+    } catch (error: JSONException) {
+        "The server sent an unreadable response."
     }
 
     private fun scheduleSync() {
