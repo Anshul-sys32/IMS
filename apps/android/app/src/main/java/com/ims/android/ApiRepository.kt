@@ -103,7 +103,7 @@ class ApiRepository(context: Context) {
             if (!response.isSuccessful) return emptyList()
             val body = JSONObject(response.body?.string().orEmpty())
             val rows = body.optJSONArray("locations") ?: org.json.JSONArray()
-            return buildList { for (index in 0 until rows.length()) { val row = rows.getJSONObject(index); add(row.getString("id") to row.getString("name")) } }
+            return buildList { for (index in 0 until rows.length()) { val row = rows.getJSONObject(index); if (row.optString("location_type") == "INNER_GODOWN" || row.optString("location_type") == "OUTER_GODOWN") add(row.getString("id") to row.getString("name")) } }
         }
     }
 
