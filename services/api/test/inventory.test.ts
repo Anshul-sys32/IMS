@@ -120,8 +120,8 @@ describe('inventory correctness', () => {
     expect(hasPermission('STAFF','inventory:outer-godown')).toBe(true);
     expect(hasPermission('DRIVER','inventory:outer-godown')).toBe(false);
     expect(hasPermission('DRIVER','trips:reconcile')).toBe(true);
-    expect(hasPermission('STAFF','inventory:submit')).toBe(true);
-    expect(hasPermission('DRIVER','inventory:submit')).toBe(true);
+    expect(hasPermission('STAFF','inventory:submit')).toBe(false);
+    expect(hasPermission('DRIVER','inventory:submit')).toBe(false);
     expect(isRole('STAFF')).toBe(true);
     expect(isRole('CLIENT_PROVIDED_ADMIN')).toBe(false);
   });
