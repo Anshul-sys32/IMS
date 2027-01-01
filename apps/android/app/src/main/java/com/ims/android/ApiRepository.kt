@@ -6,7 +6,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -76,13 +78,20 @@ class ApiRepository(context: Context) {
         val request = Request.Builder().url("$baseUrl/api/v1/sync/transactions")
             .header("Authorization", "Bearer $token")
             .post(body.toRequestBody(json)).build()
-        return client.newCall(request).execute().use { response ->
-            val responseJson = JSONObject(response.body?.string().orEmpty())
-            if (!response.isSuccessful) return Result.failure(IllegalStateException(responseJson.optJSONObject("error")?.optString("message") ?: "Sync failed"))
-            val results = mutableListOf<JSONObject>()
-            val array = responseJson.optJSONArray("results") ?: org.json.JSONArray()
-            for (index in 0 until array.length()) results += array.getJSONObject(index)
-            Result.success(results)
+        // A network error or unreadable body is a failed attempt, so the entry stays queued.
+        return try {
+            client.newCall(request).execute().use { response ->
+                val responseJson = JSONObject(response.body?.string().orEmpty())
+                if (!response.isSuccessful) return Result.failure(IllegalStateException(responseJson.optJSONObject("error")?.optString("message") ?: "Sync failed"))
+                val results = mutableListOf<JSONObject>()
+                val array = responseJson.optJSONArray("results") ?: org.json.JSONArray()
+                for (index in 0 until array.length()) results += array.getJSONObject(index)
+                Result.success(results)
+            }
+        } catch (error: IOException) {
+            Result.failure(error)
+        } catch (error: JSONException) {
+            Result.failure(error)
         }
     }
 

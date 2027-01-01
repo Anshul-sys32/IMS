@@ -12,7 +12,7 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
         val entries = db.syncQueueDao().pendingEntries()
         if (entries.isEmpty()) return Result.success()
 
-        var changed = false
+        var failed = false
         for (entry in entries) {
             val sync = repository.sync(entry.payloadJson)
             val now = Instant.now().toString()
@@ -21,16 +21,16 @@ class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
                 val state = result?.optString("state")
                 if (state == "ACCEPTED") {
                     db.syncQueueDao().update(entry.copy(status = "ACCEPTED", serverSequence = result.optLong("serverSequence").takeIf { it > 0 }, lastAttemptAt = now, retryCount = entry.retryCount + 1))
-                    changed = true
                 } else {
                     val code = result?.optString("code")
                     db.syncQueueDao().update(entry.copy(status = if (code == "INSUFFICIENT_STOCK") "REJECTED" else "REJECTED_RETRYABLE", rejectionCode = code, rejectionReason = result?.optString("reason"), lastAttemptAt = now, retryCount = entry.retryCount + 1))
-                    changed = true
                 }
             } else {
+                failed = true
                 db.syncQueueDao().update(entry.copy(status = "PENDING", lastAttemptAt = now, retryCount = entry.retryCount + 1))
             }
         }
-        return if (changed) Result.success() else Result.retry()
+        // Retry while any entry could not be delivered, even if others were.
+        return if (failed) Result.retry() else Result.success()
     }
 }
