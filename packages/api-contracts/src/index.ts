@@ -77,7 +77,8 @@ export const stockAdjustmentSchema = z.object({
   cylinder_type_id: z.string().min(1),
   inventory_state: inventoryStateSchema,
   adjustment_quantity: z.number().int().refine(value => value !== 0, 'Adjustment quantity must be non-zero'),
-  reason: z.string().min(1).max(1000)
+  reason: z.string().min(1).max(1000),
+  note: z.string().max(1000).optional()
 });
 
 export const reversalSchema = z.object({
