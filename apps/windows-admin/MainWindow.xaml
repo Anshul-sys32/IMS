@@ -114,17 +114,52 @@
         <TabItem Header="Activity timeline">
           <DockPanel Margin="12">
             <Button DockPanel.Dock="Top" Content="Refresh activity" Click="LoadActivity_Click" Width="140" Height="32" HorizontalAlignment="Left" Margin="0,0,0,8" />
-            <DataGrid ItemsSource="{Binding Activity}" AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="Horizontal">
-              <DataGrid.Columns>
-                <DataGridTextColumn Header="Date / time" Binding="{Binding Timestamp}" Width="180" />
-                <DataGridTextColumn Header="Person" Binding="{Binding ActorName}" Width="*" />
-                <DataGridTextColumn Header="Role" Binding="{Binding ActorRole}" Width="100" />
-                <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="130" />
-                <DataGridTextColumn Header="Cylinder type" Binding="{Binding CylinderTypeId}" Width="*" />
-                <DataGridTextColumn Header="Qty" Binding="{Binding Quantity}" Width="60" />
-                <DataGridTextColumn Header="Note" Binding="{Binding Note}" Width="2*" />
-              </DataGrid.Columns>
-            </DataGrid>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ItemsControl ItemsSource="{Binding ActivityGroups}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <StackPanel Margin="0,0,0,14">
+                      <Border Background="#EAF0F6" CornerRadius="6" Padding="9" Margin="0,0,0,8">
+                        <TextBlock Text="{Binding MonthYear}" FontSize="16" FontWeight="SemiBold" Foreground="#17324D" />
+                      </Border>
+                      <ItemsControl ItemsSource="{Binding Events}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate>
+                            <Grid Margin="0,4,0,4" MinHeight="76">
+                              <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="86" />
+                                <ColumnDefinition Width="24" />
+                                <ColumnDefinition Width="*" />
+                              </Grid.ColumnDefinitions>
+                              <StackPanel Grid.Column="0" Margin="0,4,6,0">
+                                <TextBlock Text="{Binding DateLabel}" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding TimeLabel}" Foreground="#68798A" FontSize="11" />
+                              </StackPanel>
+                              <Grid Grid.Column="1">
+                                <Border Width="2" Background="#C8D6E5" HorizontalAlignment="Center" />
+                                <Ellipse Width="11" Height="11" Fill="#2878B8" Stroke="White" StrokeThickness="2" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,5,0,0" />
+                              </Grid>
+                              <Border Grid.Column="2" Background="#F4F7FA" CornerRadius="8" Padding="11" Margin="4,0,0,0">
+                                <StackPanel>
+                                  <TextBlock Text="{Binding Action}" FontWeight="SemiBold" Foreground="#17324D" />
+                                  <TextBlock Margin="0,3,0,0">
+                                    <Run Text="{Binding ActorName}" FontWeight="SemiBold" />
+                                    <Run Text=" · " />
+                                    <Run Text="{Binding ActorRole}" />
+                                  </TextBlock>
+                                  <TextBlock Text="{Binding Summary}" Foreground="#43566A" Margin="0,3,0,0" />
+                                  <TextBlock Text="{Binding Note}" Foreground="#68798A" FontStyle="Italic" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                </StackPanel>
+                              </Border>
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </StackPanel>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
           </DockPanel>
         </TabItem>
       </TabControl>
