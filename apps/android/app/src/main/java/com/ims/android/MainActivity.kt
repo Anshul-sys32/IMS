@@ -32,6 +32,9 @@ class MainActivity : ComponentActivity() {
             var profile by remember { mutableStateOf<JSONObject?>(null) }
             var balances by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
             var trips by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+            var locations by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+            var cylinderTypes by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+            var activity by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
             var selectedTrip by remember { mutableStateOf<JSONObject?>(null) }
             var loading by remember { mutableStateOf(false) }
 
@@ -40,11 +43,14 @@ class MainActivity : ComponentActivity() {
                     loading = true
                     try {
                         val result = withContext(Dispatchers.IO) {
-                            Triple(repository.profile(), repository.balances(), repository.trips())
+                            WorkspaceData(repository.profile(), repository.balances(), repository.trips(), repository.locations(), repository.cylinderTypes(), repository.activity())
                         }
-                        profile = result.first
-                        balances = result.second
-                        trips = result.third
+                        profile = result.profile
+                        balances = result.balances
+                        trips = result.trips
+                        locations = result.locations
+                        cylinderTypes = result.cylinderTypes
+                        activity = result.activity
                         status = "Connected · " + (profile?.optString("display_name") ?: "User")
                     } catch (error: Exception) {
                         status = error.message ?: "Unable to load workspace"
@@ -103,6 +109,32 @@ class MainActivity : ComponentActivity() {
                             )
                             Text("Stock overview", style = MaterialTheme.typography.titleMedium)
                             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!isFieldStaff) {
+                                    item {
+                                        AdminStockActions(
+                                            locations = locations,
+                                            cylinderTypes = cylinderTypes,
+                                            onAdjust = { location, type, state, quantity, reason, note ->
+                                                lifecycleScope.launch {
+                                                    try {
+                                                        withContext(Dispatchers.IO) { repository.adjustStock(location, type, state, quantity, reason, note) }
+                                                        status = "Stock adjustment posted."
+                                                        refreshWorkspace()
+                                                    } catch (error: Exception) { status = error.message ?: "Adjustment failed" }
+                                                }
+                                            },
+                                            onTransfer = { source, destination, type, state, quantity, note ->
+                                                lifecycleScope.launch {
+                                                    try {
+                                                        withContext(Dispatchers.IO) { repository.transferStock(source, destination, type, state, quantity, note) }
+                                                        status = "Godown transfer posted."
+                                                        refreshWorkspace()
+                                                    } catch (error: Exception) { status = error.message ?: "Transfer failed" }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
                                 items(balances) { row ->
                                     ElevatedCard(Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(12.dp)) {
@@ -126,6 +158,17 @@ class MainActivity : ComponentActivity() {
                                             if (isFieldStaff && trip.optString("status") == "IN_PROGRESS") {
                                                 Button(onClick = { selectedTrip = trip }) { Text("Submit return report") }
                                             }
+                                        }
+                                    }
+                                }
+                                item { Text(if (isFieldStaff) "My activity" else "Recent activity", style = MaterialTheme.typography.titleMedium) }
+                                items(activity) { event ->
+                                    ElevatedCard(Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(event.optString("transaction_type"), style = MaterialTheme.typography.titleSmall)
+                                            Text(event.optString("actor_name") + " · " + event.optString("actor_role") + " · " + event.optString("server_timestamp"), style = MaterialTheme.typography.labelSmall)
+                                            val note = event.optString("reason")
+                                            if (note.isNotBlank() && note != "null") Text(note, style = MaterialTheme.typography.bodySmall)
                                         }
                                     }
                                 }
@@ -224,4 +267,84 @@ private fun TripReportDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+private data class WorkspaceData(
+    val profile: JSONObject?,
+    val balances: List<JSONObject>,
+    val trips: List<JSONObject>,
+    val locations: List<Pair<String, String>>,
+    val cylinderTypes: List<Pair<String, String>>,
+    val activity: List<JSONObject>
+)
+
+@Composable
+private fun OptionPicker(label: String, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text(options.firstOrNull { it.first == selected }?.second ?: label)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(text = { Text(option.second) }, onClick = { onSelect(option.first); expanded = false })
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminStockActions(
+    locations: List<Pair<String, String>>,
+    cylinderTypes: List<Pair<String, String>>,
+    onAdjust: (String, String, String, Int, String, String) -> Unit,
+    onTransfer: (String, String, String, String, Int, String) -> Unit
+) {
+    var adjustmentLocation by remember { mutableStateOf("") }
+    var adjustmentType by remember { mutableStateOf("") }
+    var adjustmentState by remember { mutableStateOf("EMPTY_GOOD") }
+    var adjustmentQuantity by remember { mutableStateOf("") }
+    var adjustmentReason by remember { mutableStateOf("PHYSICAL_COUNT_CORRECTION") }
+    var adjustmentNote by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf("") }
+    var destination by remember { mutableStateOf("") }
+    var transferType by remember { mutableStateOf("") }
+    var transferState by remember { mutableStateOf("EMPTY_GOOD") }
+    var transferQuantity by remember { mutableStateOf("") }
+    var transferNote by remember { mutableStateOf("") }
+    val states = listOf("FILLED_GOOD", "EMPTY_GOOD", "FILLED_DAMAGED", "EMPTY_DAMAGED").map { it to it }
+    LaunchedEffect(locations, cylinderTypes) {
+        if (adjustmentLocation.isBlank()) adjustmentLocation = locations.firstOrNull()?.first.orEmpty()
+        if (source.isBlank()) source = locations.firstOrNull()?.first.orEmpty()
+        if (destination.isBlank()) destination = locations.getOrNull(1)?.first.orEmpty()
+        if (adjustmentType.isBlank()) adjustmentType = cylinderTypes.firstOrNull()?.first.orEmpty()
+        if (transferType.isBlank()) transferType = cylinderTypes.firstOrNull()?.first.orEmpty()
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ElevatedCard {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Stock adjustment", style = MaterialTheme.typography.titleMedium)
+                Text("Independent increase or decrease in either godown.", style = MaterialTheme.typography.bodySmall)
+                OptionPicker("Select godown", locations, adjustmentLocation) { adjustmentLocation = it }
+                OptionPicker("Select cylinder type", cylinderTypes, adjustmentType) { adjustmentType = it }
+                OptionPicker("Condition", states, adjustmentState) { adjustmentState = it }
+                OutlinedTextField(adjustmentQuantity, { adjustmentQuantity = it.filter { ch -> ch == '-' || ch.isDigit() } }, label = { Text("Signed quantity (+ / -)") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(adjustmentReason, { adjustmentReason = it }, label = { Text("Reason") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(adjustmentNote, { adjustmentNote = it }, label = { Text("Note (optional)") }, modifier = Modifier.fillMaxWidth())
+                Button(onClick = { adjustmentQuantity.toIntOrNull()?.takeIf { it != 0 }?.let { onAdjust(adjustmentLocation, adjustmentType, adjustmentState, it, adjustmentReason, adjustmentNote) } }, enabled = adjustmentLocation.isNotBlank() && adjustmentType.isNotBlank()) { Text("Post adjustment") }
+            }
+        }
+        ElevatedCard {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Transfer stock", style = MaterialTheme.typography.titleMedium)
+                OptionPicker("From godown", locations, source) { source = it }
+                OptionPicker("To godown", locations, destination) { destination = it }
+                OptionPicker("Cylinder type", cylinderTypes, transferType) { transferType = it }
+                OptionPicker("Condition", states, transferState) { transferState = it }
+                OutlinedTextField(transferQuantity, { transferQuantity = it.filter(Char::isDigit) }, label = { Text("Quantity") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(transferNote, { transferNote = it }, label = { Text("Note (optional)") }, modifier = Modifier.fillMaxWidth())
+                Button(onClick = { transferQuantity.toIntOrNull()?.takeIf { it > 0 }?.let { onTransfer(source, destination, transferType, transferState, it, transferNote) } }, enabled = source.isNotBlank() && destination.isNotBlank() && source != destination && transferType.isNotBlank()) { Text("Post transfer") }
+            }
+        }
+    }
 }
