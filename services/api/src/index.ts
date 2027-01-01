@@ -56,37 +56,18 @@ app.get('/api/v1/me', async context => {
 
 app.get('/api/v1/activity', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
-  if (!identity || !hasPermission(identity.role, 'audit:read') && identity.role !== 'STAFF' && identity.role !== 'DRIVER') {
-    return context.json({ error: { code: 'FORBIDDEN', message: 'Activity access is not permitted.' } }, 403);
-  }
+  if (!identity || (!hasPermission(identity.role, 'audit:read') && identity.role !== 'STAFF' && identity.role !== 'DRIVER')) return context.json({ error: { code: 'FORBIDDEN', message: 'Activity access is not permitted.' } }, 403);
   const limit = Math.min(Math.max(Number(context.req.query('limit') ?? 100), 1), 200);
-  const rows = identity.role === 'STAFF' || identity.role === 'DRIVER'
-    ? await context.env.DB.prepare(`
-        SELECT l.transaction_id, l.transaction_type, l.cylinder_type_id,
-               l.source_location_id, l.destination_location_id, l.quantity,
-               l.inventory_state_before, l.inventory_state_after,
-               l.server_timestamp, l.client_timestamp, l.reason,
-               u.id AS actor_user_id, u.display_name AS actor_name,
-               r.name AS actor_role
-        FROM inventory_ledger l
-        JOIN users u ON u.id = l.user_id
-        JOIN roles r ON r.id = u.role_id
-        WHERE l.user_id = ?
-        ORDER BY l.server_timestamp DESC LIMIT ?
-      `).bind(identity.userId, limit).all()
-    : await context.env.DB.prepare(`
-        SELECT l.transaction_id, l.transaction_type, l.cylinder_type_id,
-               l.source_location_id, l.destination_location_id, l.quantity,
-               l.inventory_state_before, l.inventory_state_after,
-               l.server_timestamp, l.client_timestamp, l.reason,
-               u.id AS actor_user_id, u.display_name AS actor_name,
-               r.name AS actor_role
-        FROM inventory_ledger l
-        JOIN users u ON u.id = l.user_id
-        JOIN roles r ON r.id = u.role_id
-        ORDER BY l.server_timestamp DESC LIMIT ?
-      `).bind(limit).all();
-  return context.json({ activity: rows.results });
+  const ownOnly = identity.role === 'STAFF' || identity.role === 'DRIVER';
+  const ledgerRows = ownOnly
+    ? await context.env.DB.prepare(`SELECT l.transaction_id AS event_id, l.transaction_type, l.cylinder_type_id, l.source_location_id, l.destination_location_id, l.quantity, l.inventory_state_before, l.inventory_state_after, l.server_timestamp, l.client_timestamp, l.reason, u.id AS actor_user_id, u.display_name AS actor_name, r.name AS actor_role, 'LEDGER' AS event_source FROM inventory_ledger l JOIN users u ON u.id = l.user_id JOIN roles r ON r.id = u.role_id WHERE l.user_id = ? ORDER BY l.server_timestamp DESC LIMIT ?`).bind(identity.userId, limit).all()
+    : await context.env.DB.prepare(`SELECT l.transaction_id AS event_id, l.transaction_type, l.cylinder_type_id, l.source_location_id, l.destination_location_id, l.quantity, l.inventory_state_before, l.inventory_state_after, l.server_timestamp, l.client_timestamp, l.reason, u.id AS actor_user_id, u.display_name AS actor_name, r.name AS actor_role, 'LEDGER' AS event_source FROM inventory_ledger l JOIN users u ON u.id = l.user_id JOIN roles r ON r.id = u.role_id ORDER BY l.server_timestamp DESC LIMIT ?`).bind(limit).all();
+  const auditRows = ownOnly
+    ? await context.env.DB.prepare(`SELECT a.id AS event_id, a.action AS transaction_type, NULL AS cylinder_type_id, NULL AS source_location_id, NULL AS destination_location_id, NULL AS quantity, NULL AS inventory_state_before, NULL AS inventory_state_after, a.created_at AS server_timestamp, a.created_at AS client_timestamp, a.details_json AS reason, u.id AS actor_user_id, COALESCE(u.display_name, 'Unknown user') AS actor_name, r.name AS actor_role, 'AUDIT' AS event_source FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_user_id LEFT JOIN roles r ON r.id = u.role_id WHERE a.actor_user_id = ? ORDER BY a.created_at DESC LIMIT ?`).bind(identity.userId, limit).all()
+    : await context.env.DB.prepare(`SELECT a.id AS event_id, a.action AS transaction_type, NULL AS cylinder_type_id, NULL AS source_location_id, NULL AS destination_location_id, NULL AS quantity, NULL AS inventory_state_before, NULL AS inventory_state_after, a.created_at AS server_timestamp, a.created_at AS client_timestamp, a.details_json AS reason, u.id AS actor_user_id, COALESCE(u.display_name, 'Unknown user') AS actor_name, r.name AS actor_role, 'AUDIT' AS event_source FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_user_id LEFT JOIN roles r ON r.id = u.role_id ORDER BY a.created_at DESC LIMIT ?`).bind(limit).all();
+  const activity = [...ledgerRows.results, ...auditRows.results] as Array<Record<string, unknown>>;
+  activity.sort((left, right) => Date.parse(String(right.server_timestamp)) - Date.parse(String(left.server_timestamp)));
+  return context.json({ activity: activity.slice(0, limit) });
 });
 
 app.post('/api/v1/sync/transactions', async context => {
@@ -929,6 +910,14 @@ app.post('/api/v1/stock-adjustments', async context => {
       inventory_state, adjustment_quantity, reason, status, requested_by
     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
   `).bind(id, parsed.data.physical_count_id ?? null, parsed.data.location_id, parsed.data.cylinder_type_id, parsed.data.inventory_state, parsed.data.adjustment_quantity, adjustmentReason, identity.userId).run();
+  await context.env.DB.prepare(`
+    INSERT INTO audit_logs (id, actor_user_id, device_id, action, entity_type, entity_id, outcome, details_json)
+    VALUES (?, ?, ?, 'STOCK_ADJUSTMENT_REQUESTED', 'stock_adjustment', ?, 'PENDING', ?)
+  `).bind(crypto.randomUUID(), identity.userId, identity.deviceId, id, JSON.stringify({
+    location_id: parsed.data.location_id, cylinder_type_id: parsed.data.cylinder_type_id,
+    inventory_state: parsed.data.inventory_state, adjustment_quantity: parsed.data.adjustment_quantity,
+    reason: parsed.data.reason, note: parsed.data.note ?? null
+  })).run();
   return context.json({ stock_adjustment: { id, status: 'PENDING', ...parsed.data } }, 201);
 });
 
@@ -967,6 +956,10 @@ app.post('/api/v1/stock-adjustments/:id/approve', async context => {
   if ((results[increase ? 0 : 1]?.meta.changes ?? 0) !== 1) {
     return context.json({ error: { code: 'ADJUSTMENT_NOT_POSTED', message: 'No stock was changed: the balance is insufficient or the adjustment was already processed.', request_id: context.res.headers.get('x-request-id') } }, 409);
   }
+  await db.prepare(`
+    INSERT INTO audit_logs (id, actor_user_id, device_id, action, entity_type, entity_id, outcome, details_json)
+    VALUES (?, ?, ?, 'STOCK_ADJUSTMENT_POSTED', 'stock_adjustment', ?, 'ACCEPTED', ?)
+  `).bind(crypto.randomUUID(), identity.userId, identity.deviceId, id, JSON.stringify({ transaction_id: transactionId, quantity: adjustment.adjustment_quantity, reason: adjustment.reason })).run();
   return context.json({ stock_adjustment_id: id, status: 'POSTED', transaction_id: transactionId });
 });
 
