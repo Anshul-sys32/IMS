@@ -29,8 +29,9 @@ Current implementation uses a code-defined role permission matrix in `services/a
 
 Current fail-closed boundaries:
 - Admin: broad inventory and reporting access, subject to bearer authentication.
-- Staff: inventory reads and generic stock submissions are restricted to active outer-godown locations.
-- Driver: generic inventory submission and full-ledger synchronization are denied until assigned-trip workflows are implemented.
+- Staff: can read active outer-godown balances and only their assigned truck trips. Staff cannot submit generic inventory transactions, transfer stock, adjust stock, access inner-godown records, create dispatches, or manage users/devices.
+- Staff return reports are accepted only for trips assigned to the authenticated user; the API derives the actor from the authenticated device session.
+- Driver: same field boundary as Staff; only assigned trips and own activity are visible, and only the dedicated return-report endpoint can post field returns.
 
 ## Inventory workflow safety
 
