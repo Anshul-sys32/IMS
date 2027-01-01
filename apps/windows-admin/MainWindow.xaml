@@ -49,8 +49,13 @@
         <TabItem Header="Truck trips">
           <StackPanel Margin="12">
             <TextBlock Text="Trip number" /><TextBox Text="{Binding TripNumber, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBlock Text="Outer godown ID" Margin="0,8,0,0" /><TextBox Text="{Binding SourceLocationId, UpdateSourceTrigger=PropertyChanged}" />
             <TextBlock Text="Truck location ID" Margin="0,8,0,0" /><TextBox Text="{Binding TruckLocationId, UpdateSourceTrigger=PropertyChanged}" />
-            <StackPanel Orientation="Horizontal" Margin="0,8,0,8"><Button Content="Create" Click="CreateTrip_Click" Width="100" /><Button Content="Refresh" Click="LoadTrips_Click" Width="100" Margin="8,0,0,0" /></StackPanel>
+            <TextBlock Text="Assigned staff user ID" Margin="0,8,0,0" /><TextBox Text="{Binding DriverUserId, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBlock Text="Cylinder type ID" Margin="0,8,0,0" /><TextBox Text="{Binding DispatchCylinderTypeId, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBlock Text="Filled quantity" Margin="0,8,0,0" /><TextBox Text="{Binding DispatchQuantity, UpdateSourceTrigger=PropertyChanged}" />
+            <TextBlock Text="Dispatch note (optional)" Margin="0,8,0,0" /><TextBox Text="{Binding DispatchNote, UpdateSourceTrigger=PropertyChanged}" />
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,8"><Button Content="Create dispatch" Click="CreateTrip_Click" Width="120" /><Button Content="Refresh" Click="LoadTrips_Click" Width="100" Margin="8,0,0,0" /></StackPanel>
             <DataGrid ItemsSource="{Binding TruckTrips}" AutoGenerateColumns="False" IsReadOnly="True"><DataGrid.Columns><DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="*"/><DataGridTextColumn Header="Trip number" Binding="{Binding TripNumber}" Width="*"/><DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="160"/></DataGrid.Columns></DataGrid>
           </StackPanel>
         </TabItem>
