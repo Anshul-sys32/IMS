@@ -42,7 +42,9 @@ Collection endpoints use cursor pagination with explicit `next_cursor`. Sync end
 - Balances
 - Inventory transactions
 - Plant consignments
-- Truck trips
+- Truck trips (`POST /api/v1/truck-trips`, `GET /api/v1/truck-trips`, `POST /api/v1/truck-trips/:id/reconcile`)
+- Administrator godown transfers (`POST /api/v1/inventory/transfers`)
+- Authenticated profile and named activity feed (`GET /api/v1/me`, `GET /api/v1/activity`)
 - Reconciliation/count adjustments
 - Audit history
 - Attachments
