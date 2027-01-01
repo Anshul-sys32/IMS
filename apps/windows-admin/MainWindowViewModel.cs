@@ -44,6 +44,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public string Message { get => _message; set { _message = value; OnPropertyChanged(); } }
     public string TripNumber { get; set; } = "";
     public string TruckLocationId { get; set; } = "";
+    public string SourceLocationId { get; set; } = "";
+    public string DriverUserId { get; set; } = "";
+    public string DispatchCylinderTypeId { get; set; } = "";
+    public int DispatchQuantity { get; set; }
+    public string DispatchNote { get; set; } = "";
     public string ChallanReference { get; set; } = "";
     public int ExpectedFilledQuantity { get; set; }
 
@@ -118,6 +123,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             SelectedTransferSourceId = Locations.FirstOrDefault(x => x.LocationType == "OUTER_GODOWN")?.Id ?? "";
         if (string.IsNullOrEmpty(SelectedTransferDestinationId))
             SelectedTransferDestinationId = Locations.FirstOrDefault(x => x.LocationType == "INNER_GODOWN")?.Id ?? "";
+        if (string.IsNullOrEmpty(SourceLocationId)) SourceLocationId = Locations.FirstOrDefault(x => x.LocationType == "OUTER_GODOWN")?.Id ?? "";
+        if (string.IsNullOrEmpty(DispatchCylinderTypeId)) DispatchCylinderTypeId = CylinderTypes.FirstOrDefault()?.Id ?? "";
         if (string.IsNullOrEmpty(SelectedAdjustmentCylinderTypeId))
             SelectedAdjustmentCylinderTypeId = CylinderTypes.FirstOrDefault()?.Id ?? "";
         if (string.IsNullOrEmpty(SelectedTransferCylinderTypeId))
@@ -127,6 +134,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(SelectedTransferDestinationId));
         OnPropertyChanged(nameof(SelectedAdjustmentCylinderTypeId));
         OnPropertyChanged(nameof(SelectedTransferCylinderTypeId));
+        OnPropertyChanged(nameof(SourceLocationId));
+        OnPropertyChanged(nameof(DispatchCylinderTypeId));
     }
 
     private async Task LoadLookupAsync(string path, string propertyName, ObservableCollection<LookupOption> target)
@@ -271,8 +280,31 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     public async Task CreateTruckTripAsync()
     {
-        if (await PostJsonAsync("/api/v1/truck-trips", JsonSerializer.Serialize(new { trip_number = TripNumber, truck_location_id = TruckLocationId }), "Truck trip created."))
+        if (string.IsNullOrWhiteSpace(TripNumber) || string.IsNullOrWhiteSpace(SourceLocationId) ||
+            string.IsNullOrWhiteSpace(TruckLocationId) || string.IsNullOrWhiteSpace(DriverUserId) ||
+            string.IsNullOrWhiteSpace(DispatchCylinderTypeId) || DispatchQuantity <= 0)
+        {
+            Status = "Dispatch incomplete";
+            Message = "Trip number, outer godown, truck, staff user ID, cylinder type and positive quantity are required.";
+            return;
+        }
+        var payload = JsonSerializer.Serialize(new {
+            trip_number = TripNumber,
+            source_location_id = SourceLocationId,
+            truck_location_id = TruckLocationId,
+            driver_user_id = DriverUserId,
+            note = string.IsNullOrWhiteSpace(DispatchNote) ? null : DispatchNote,
+            lines = new[] { new { cylinder_type_id = DispatchCylinderTypeId, quantity = DispatchQuantity } }
+        }, OmitNulls);
+        if (await PostJsonAsync("/api/v1/truck-trips", payload, "Truck dispatch posted; stock moved to the truck."))
+        {
+            DispatchQuantity = 0;
+            DispatchNote = "";
+            OnPropertyChanged(nameof(DispatchQuantity));
+            OnPropertyChanged(nameof(DispatchNote));
             await LoadTruckTripsAsync();
+            await LoadInventoryAsync();
+        }
     }
 
     private async Task LoadCollectionAsync<T>(string path, string propertyName, ObservableCollection<T> collection, Func<JsonElement, T> factory)
