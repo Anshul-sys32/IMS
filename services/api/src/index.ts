@@ -370,8 +370,8 @@ app.get('/api/v1/truck-trips', async context => {
   const identity = await resolveBearerIdentity(context.env.DB, context.req.header('authorization'));
   if (!identity || !hasPermission(identity.role, 'trips:read')) return context.json({ error: { code: 'FORBIDDEN', message: 'Truck trip access is not permitted.' } }, 403);
   const result = identity.role === 'STAFF' || identity.role === 'DRIVER'
-    ? await context.env.DB.prepare("SELECT * FROM truck_trips WHERE driver_user_id = ? ORDER BY started_at DESC").bind(identity.userId).all()
-    : await context.env.DB.prepare("SELECT * FROM truck_trips ORDER BY started_at DESC").all();
+    ? await context.env.DB.prepare("SELECT t.*, u.display_name AS driver_name, r.name AS driver_role FROM truck_trips t JOIN users u ON u.id = t.driver_user_id JOIN roles r ON r.id = u.role_id WHERE t.driver_user_id = ? ORDER BY t.started_at DESC").bind(identity.userId).all()
+    : await context.env.DB.prepare("SELECT t.*, u.display_name AS driver_name, r.name AS driver_role FROM truck_trips t JOIN users u ON u.id = t.driver_user_id JOIN roles r ON r.id = u.role_id ORDER BY t.started_at DESC").all();
   const trips = [];
   for (const row of result.results as Array<Record<string, unknown>>) {
     const lines = await context.env.DB.prepare("SELECT * FROM truck_trip_inventory WHERE trip_id = ? ORDER BY cylinder_type_id").bind(row.id).all();
