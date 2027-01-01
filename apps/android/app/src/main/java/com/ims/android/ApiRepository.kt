@@ -119,6 +119,42 @@ class ApiRepository(context: Context) {
         }
     }
 
+    fun profile(): JSONObject? = authorizedGet("/api/v1/me")?.optJSONObject("user")
+
+    fun balances(): List<JSONObject> {
+        val rows = authorizedGet("/api/v1/inventory/balances")?.optJSONArray("balances") ?: return emptyList()
+        return buildList { for (index in 0 until rows.length()) add(rows.getJSONObject(index)) }
+    }
+
+    fun trips(): List<JSONObject> {
+        val rows = authorizedGet("/api/v1/truck-trips")?.optJSONArray("trips") ?: return emptyList()
+        return buildList { for (index in 0 until rows.length()) add(rows.getJSONObject(index)) }
+    }
+
+    fun submitTripReport(tripId: String, lines: List<JSONObject>, note: String): JSONObject {
+        val token = bearerToken ?: throw IOException("Not authenticated")
+        val body = JSONObject().put("lines", org.json.JSONArray().also { array -> lines.forEach(array::put) })
+        if (note.isNotBlank()) body.put("note", note.trim())
+        val request = Request.Builder().url("$baseUrl/api/v1/truck-trips/$tripId/reconcile")
+            .header("Authorization", "Bearer $token")
+            .post(body.toString().toRequestBody(json)).build()
+        return client.newCall(request).execute().use { response ->
+            val responseBody = JSONObject(response.body?.string().orEmpty())
+            if (!response.isSuccessful) throw IOException(responseBody.optJSONObject("error")?.optString("message") ?: "Return report failed")
+            responseBody
+        }
+    }
+
+    private fun authorizedGet(path: String): JSONObject? {
+        val token = bearerToken ?: return null
+        val request = Request.Builder().url("$baseUrl$path").header("Authorization", "Bearer $token").get().build()
+        return client.newCall(request).execute().use { response ->
+            val body = JSONObject(response.body?.string().orEmpty())
+            if (!response.isSuccessful) throw IOException(body.optJSONObject("error")?.optString("message") ?: "Request failed")
+            body
+        }
+    }
+
     companion object {
         fun payloadHash(payloadJson: String): String {
             val canonical = canonicalJson(JSONObject(payloadJson)).toString()
