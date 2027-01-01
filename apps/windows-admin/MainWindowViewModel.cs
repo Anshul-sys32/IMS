@@ -23,6 +23,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ObservableCollection<ConsignmentView> Consignments { get; } = [];
     public ObservableCollection<TruckTripView> TruckTrips { get; } = [];
     public ObservableCollection<LookupOption> Locations { get; } = [];
+    public ObservableCollection<LookupOption> Godowns { get; } = [];
     public ObservableCollection<LookupOption> CylinderTypes { get; } = [];
     public ObservableCollection<ActivityView> Activity { get; } = [];
     public ObservableCollection<DispatchLineView> DispatchLines { get; } = [new DispatchLineView()];
@@ -117,13 +118,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private async Task LoadLookupsAsync()
     {
         await LoadLookupAsync("/api/v1/locations", "locations", Locations);
+        Godowns.Clear();
+        foreach (var location in Locations.Where(x => x.LocationType is "INNER_GODOWN" or "OUTER_GODOWN")) Godowns.Add(location);
         await LoadLookupAsync("/api/v1/cylinder-types", "cylinder_types", CylinderTypes);
         if (string.IsNullOrEmpty(SelectedAdjustmentLocationId))
-            SelectedAdjustmentLocationId = Locations.FirstOrDefault(x => x.LocationType == "OUTER_GODOWN")?.Id ?? "";
+            SelectedAdjustmentLocationId = Godowns.FirstOrDefault(x => x.LocationType == "OUTER_GODOWN")?.Id ?? "";
         if (string.IsNullOrEmpty(SelectedTransferSourceId))
-            SelectedTransferSourceId = Locations.FirstOrDefault(x => x.LocationType == "OUTER_GODOWN")?.Id ?? "";
+            SelectedTransferSourceId = Godowns.FirstOrDefault(x => x.LocationType == "OUTER_GODOWN")?.Id ?? "";
         if (string.IsNullOrEmpty(SelectedTransferDestinationId))
-            SelectedTransferDestinationId = Locations.FirstOrDefault(x => x.LocationType == "INNER_GODOWN")?.Id ?? "";
+            SelectedTransferDestinationId = Godowns.FirstOrDefault(x => x.LocationType == "INNER_GODOWN")?.Id ?? "";
         if (string.IsNullOrEmpty(SourceLocationId)) SourceLocationId = Locations.FirstOrDefault(x => x.LocationType == "OUTER_GODOWN")?.Id ?? "";
         if (string.IsNullOrEmpty(DispatchCylinderTypeId)) DispatchCylinderTypeId = CylinderTypes.FirstOrDefault()?.Id ?? "";
         if (string.IsNullOrEmpty(SelectedAdjustmentCylinderTypeId))
