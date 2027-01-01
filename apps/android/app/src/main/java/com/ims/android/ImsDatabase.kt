@@ -22,7 +22,7 @@ abstract class ImsDatabase : RoomDatabase() {
                         "payloadJson TEXT NOT NULL, " +
                         "status TEXT NOT NULL, " +
                         "createdAt TEXT NOT NULL, " +
-                        "retryCount INTEGER NOT NULL DEFAULT 0, " +
+                        "retryCount INTEGER NOT NULL, " +
                         "lastAttemptAt TEXT, " +
                         "rejectionReason TEXT)"
                 )
