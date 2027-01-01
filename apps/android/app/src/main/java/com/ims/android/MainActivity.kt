@@ -4,6 +4,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -189,7 +191,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         if (queuedReports.isNotEmpty()) {
-                            Text("Return reports: " + queuedReports.count { it.status == "PENDING" } + " pending · " + queuedReports.count { it.status == "ACCEPTED" } + " synced", style = MaterialTheme.typography.labelSmall)
+                            Text("Return reports: " + queuedReports.count { it.status == "PENDING" } + " pending · " + queuedReports.count { it.status == "ACCEPTED" } + " synced · " + queuedReports.count { it.status == "REJECTED" } + " need attention", style = MaterialTheme.typography.labelSmall)
                         }
                         Text(status, style = MaterialTheme.typography.bodySmall)
                     }
@@ -269,7 +271,7 @@ private fun TripReportDialog(
         onDismissRequest = onDismiss,
         title = { Text("Truck return · " + trip.optString("trip_number")) },
         text = {
-            Column(Modifier.heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Record sold cylinders and the empty/damaged cylinders physically returned.")
                 inputs.forEachIndexed { index, line ->
                     ElevatedCard {
