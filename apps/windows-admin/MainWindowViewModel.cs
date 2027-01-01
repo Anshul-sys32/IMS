@@ -22,6 +22,23 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ObservableCollection<InventoryBalanceView> Balances { get; } = [];
     public ObservableCollection<ConsignmentView> Consignments { get; } = [];
     public ObservableCollection<TruckTripView> TruckTrips { get; } = [];
+    public ObservableCollection<LookupOption> Locations { get; } = [];
+    public ObservableCollection<LookupOption> CylinderTypes { get; } = [];
+    public ObservableCollection<ActivityView> Activity { get; } = [];
+    public string DisplayName { get; private set; } = "";
+    public string Role { get; private set; } = "";
+    public string SelectedAdjustmentLocationId { get; set; } = "";
+    public string SelectedAdjustmentCylinderTypeId { get; set; } = "";
+    public string SelectedAdjustmentState { get; set; } = "EMPTY_GOOD";
+    public int AdjustmentQuantity { get; set; }
+    public string AdjustmentReason { get; set; } = "PHYSICAL_COUNT_CORRECTION";
+    public string AdjustmentNote { get; set; } = "";
+    public string SelectedTransferSourceId { get; set; } = "";
+    public string SelectedTransferDestinationId { get; set; } = "";
+    public string SelectedTransferCylinderTypeId { get; set; } = "";
+    public string SelectedTransferState { get; set; } = "EMPTY_GOOD";
+    public int TransferQuantity { get; set; }
+    public string TransferNote { get; set; } = "";
     public string BearerToken { get => _bearerToken; set { _bearerToken = value; OnPropertyChanged(); } }
     public string Status { get => _status; set { _status = value; OnPropertyChanged(); } }
     public string Message { get => _message; set { _message = value; OnPropertyChanged(); } }
@@ -53,6 +70,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 return;
             }
 
+            using var profileRequest = new HttpRequestMessage(HttpMethod.Get, _apiBaseUrl + "/api/v1/me");
+            profileRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
+            using var profileResponse = await _http.SendAsync(profileRequest);
+            if (!profileResponse.IsSuccessStatusCode) { Status = "Session denied"; Message = "Unable to resolve the authenticated administrator."; return; }
+            using var profileDocument = JsonDocument.Parse(await profileResponse.Content.ReadAsStringAsync());
+            var user = profileDocument.RootElement.GetProperty("user");
+            Role = user.GetProperty("role").GetString() ?? "";
+            DisplayName = user.GetProperty("display_name").GetString() ?? "";
+            if (Role is not ("ADMIN" or "MASTER_ADMIN")) { Status = "Admin access required"; Message = "The Windows administration system is restricted to administrator accounts."; return; }
+
             using var document = JsonDocument.Parse(body);
             if (!document.RootElement.TryGetProperty("balances", out var balances)) return;
             Balances.Clear();
@@ -66,14 +93,145 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                     Quantity = balance.GetProperty("quantity").GetInt32()
                 });
             }
+            await LoadLookupsAsync();
+            await LoadActivityAsync();
             Status = "Session active";
-            Message = $"{Balances.Count} authoritative balance records loaded.";
+            Message = $"{Balances.Count} authoritative balance records loaded for {DisplayName}.";
         }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
         {
             Status = "API unavailable";
             Message = "The local or configured API could not be reached.";
         }
+    }
+
+
+    private async Task LoadLookupsAsync()
+    {
+        await LoadLookupAsync("/api/v1/locations", "locations", Locations);
+        await LoadLookupAsync("/api/v1/cylinder-types", "cylinder_types", CylinderTypes);
+        if (string.IsNullOrEmpty(SelectedAdjustmentLocationId))
+            SelectedAdjustmentLocationId = Locations.FirstOrDefault(x => x.LocationType == "OUTER_GODOWN")?.Id ?? "";
+        if (string.IsNullOrEmpty(SelectedTransferSourceId))
+            SelectedTransferSourceId = Locations.FirstOrDefault(x => x.LocationType == "OUTER_GODOWN")?.Id ?? "";
+        if (string.IsNullOrEmpty(SelectedTransferDestinationId))
+            SelectedTransferDestinationId = Locations.FirstOrDefault(x => x.LocationType == "INNER_GODOWN")?.Id ?? "";
+        if (string.IsNullOrEmpty(SelectedAdjustmentCylinderTypeId))
+            SelectedAdjustmentCylinderTypeId = CylinderTypes.FirstOrDefault()?.Id ?? "";
+        if (string.IsNullOrEmpty(SelectedTransferCylinderTypeId))
+            SelectedTransferCylinderTypeId = CylinderTypes.FirstOrDefault()?.Id ?? "";
+    }
+
+    private async Task LoadLookupAsync(string path, string propertyName, ObservableCollection<LookupOption> target)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, _apiBaseUrl + path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
+        using var response = await _http.SendAsync(request);
+        if (!response.IsSuccessStatusCode) return;
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        target.Clear();
+        foreach (var row in document.RootElement.GetProperty(propertyName).EnumerateArray())
+        {
+            var id = row.GetProperty("id").GetString() ?? "";
+            var name = row.GetProperty("name").GetString() ?? id;
+            var locationType = row.TryGetProperty("location_type", out var type) ? type.GetString() ?? "" : "";
+            target.Add(new LookupOption { Id = id, Name = name, LocationType = locationType });
+        }
+    }
+
+    public async Task CreateStockAdjustmentAsync()
+    {
+        if (AdjustmentQuantity == 0 || string.IsNullOrWhiteSpace(SelectedAdjustmentLocationId) || string.IsNullOrWhiteSpace(SelectedAdjustmentCylinderTypeId))
+        {
+            Status = "Invalid adjustment";
+            Message = "Select a godown and cylinder type and enter a non-zero signed quantity.";
+            return;
+        }
+        var payload = JsonSerializer.Serialize(new {
+            location_id = SelectedAdjustmentLocationId,
+            cylinder_type_id = SelectedAdjustmentCylinderTypeId,
+            inventory_state = SelectedAdjustmentState,
+            adjustment_quantity = AdjustmentQuantity,
+            reason = string.IsNullOrWhiteSpace(AdjustmentReason) ? "OTHER" : AdjustmentReason,
+            note = string.IsNullOrWhiteSpace(AdjustmentNote) ? null : AdjustmentNote
+        }, OmitNulls);
+        var created = await PostJsonDocumentAsync("/api/v1/stock-adjustments", payload);
+        if (created is null) return;
+        var id = created.RootElement.GetProperty("stock_adjustment").GetProperty("id").GetString();
+        created.Dispose();
+        if (string.IsNullOrWhiteSpace(id)) return;
+        if (await PostJsonAsync("/api/v1/stock-adjustments/" + id + "/approve", "{}", "Stock adjustment posted to the ledger."))
+        {
+            AdjustmentQuantity = 0;
+            AdjustmentNote = "";
+            await LoadInventoryAsync();
+        }
+    }
+
+    public async Task TransferStockAsync()
+    {
+        if (TransferQuantity <= 0 || string.IsNullOrWhiteSpace(SelectedTransferSourceId) ||
+            string.IsNullOrWhiteSpace(SelectedTransferDestinationId) || SelectedTransferSourceId == SelectedTransferDestinationId)
+        {
+            Status = "Invalid transfer";
+            Message = "Choose two different godowns and a positive quantity.";
+            return;
+        }
+        var payload = JsonSerializer.Serialize(new {
+            source_location_id = SelectedTransferSourceId,
+            destination_location_id = SelectedTransferDestinationId,
+            cylinder_type_id = SelectedTransferCylinderTypeId,
+            inventory_state = SelectedTransferState,
+            quantity = TransferQuantity,
+            note = string.IsNullOrWhiteSpace(TransferNote) ? null : TransferNote
+        }, OmitNulls);
+        if (await PostJsonAsync("/api/v1/inventory/transfers", payload, "Godown transfer posted to the ledger."))
+        {
+            TransferQuantity = 0;
+            TransferNote = "";
+            await LoadInventoryAsync();
+        }
+    }
+
+    public async Task LoadActivityAsync()
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, _apiBaseUrl + "/api/v1/activity?limit=200");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
+            using var response = await _http.SendAsync(request);
+            if (!response.IsSuccessStatusCode) return;
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Activity.Clear();
+            foreach (var row in document.RootElement.GetProperty("activity").EnumerateArray())
+            {
+                Activity.Add(new ActivityView {
+                    ActorName = row.GetProperty("actor_name").GetString() ?? "Unknown user",
+                    ActorRole = row.GetProperty("actor_role").GetString() ?? "",
+                    Action = row.GetProperty("transaction_type").GetString() ?? "",
+                    CylinderTypeId = row.GetProperty("cylinder_type_id").GetString() ?? "",
+                    Quantity = row.GetProperty("quantity").GetInt32(),
+                    Timestamp = row.GetProperty("server_timestamp").GetString() ?? "",
+                    Note = row.TryGetProperty("reason", out var reason) ? reason.GetString() ?? "" : ""
+                });
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException) { ReportUnreachable(); }
+    }
+
+    private async Task<JsonDocument?> PostJsonDocumentAsync(string path, string json)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, _apiBaseUrl + path);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", BearerToken.Trim());
+            request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+            using var response = await _http.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode) { Status = "Operation denied"; Message = body; return null; }
+            return JsonDocument.Parse(body);
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException) { ReportUnreachable(); return null; }
     }
 
     public async Task LoadConsignmentsAsync()
@@ -177,4 +335,23 @@ public sealed class TruckTripView
     public string Id { get; init; } = "";
     public string TripNumber { get; init; } = "";
     public string Status { get; init; } = "";
+}
+
+public sealed class LookupOption
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string LocationType { get; init; } = "";
+    public override string ToString() => Name;
+}
+
+public sealed class ActivityView
+{
+    public string ActorName { get; init; } = "";
+    public string ActorRole { get; init; } = "";
+    public string Action { get; init; } = "";
+    public string CylinderTypeId { get; init; } = "";
+    public int Quantity { get; init; }
+    public string Timestamp { get; init; } = "";
+    public string Note { get; init; } = "";
 }
