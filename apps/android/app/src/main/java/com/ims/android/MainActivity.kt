@@ -159,6 +159,7 @@ class MainActivity : ComponentActivity() {
                                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(trip.optString("trip_number"), style = MaterialTheme.typography.titleSmall)
                                             Text("Status: " + trip.optString("status"))
+                                            Text("Driver: " + trip.optString("driver_name") + " · " + trip.optString("driver_role"), style = MaterialTheme.typography.labelSmall)
                                             val lines = trip.optJSONArray("lines") ?: JSONArray()
                                             for (index in 0 until lines.length()) {
                                                 val line = lines.optJSONObject(index) ?: continue
