@@ -26,6 +26,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ObservableCollection<LookupOption> Godowns { get; } = [];
     public ObservableCollection<LookupOption> CylinderTypes { get; } = [];
     public ObservableCollection<ActivityView> Activity { get; } = [];
+    public ObservableCollection<ActivityMonthGroup> ActivityGroups { get; } = [];
     public ObservableCollection<DispatchLineView> DispatchLines { get; } = [new DispatchLineView()];
     public string DisplayName { get; private set; } = "";
     public string Role { get; private set; } = "";
@@ -227,17 +228,32 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             if (!response.IsSuccessStatusCode) return;
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             Activity.Clear();
+            ActivityGroups.Clear();
+            var groups = new Dictionary<string, ActivityMonthGroup>();
             foreach (var row in document.RootElement.GetProperty("activity").EnumerateArray())
             {
-                Activity.Add(new ActivityView {
+                var timestamp = row.GetProperty("server_timestamp").GetString() ?? "";
+                DateTimeOffset.TryParse(timestamp, out var parsedTimestamp);
+                var month = parsedTimestamp.ToString("MMMM yyyy");
+                if (!groups.TryGetValue(month, out var group))
+                {
+                    group = new ActivityMonthGroup { MonthYear = month };
+                    groups.Add(month, group);
+                    ActivityGroups.Add(group);
+                }
+                var entry = new ActivityView {
                     ActorName = row.GetProperty("actor_name").GetString() ?? "Unknown user",
-                    ActorRole = row.GetProperty("actor_role").GetString() ?? "",
+                    ActorRole = row.TryGetProperty("actor_role", out var actorRole) ? actorRole.GetString() ?? "" : "",
                     Action = row.GetProperty("transaction_type").GetString() ?? "",
-                    CylinderTypeId = row.GetProperty("cylinder_type_id").GetString() ?? "",
+                    CylinderTypeId = row.TryGetProperty("cylinder_type_id", out var cylinderType) ? cylinderType.GetString() ?? "" : "",
                     Quantity = row.TryGetProperty("quantity", out var quantity) && quantity.ValueKind == JsonValueKind.Number ? quantity.GetInt32() : 0,
-                    Timestamp = row.GetProperty("server_timestamp").GetString() ?? "",
+                    Timestamp = timestamp,
+                    DateLabel = parsedTimestamp.ToLocalTime().ToString("dd MMM"),
+                    TimeLabel = parsedTimestamp.ToLocalTime().ToString("hh:mm tt"),
                     Note = row.TryGetProperty("reason", out var reason) ? reason.GetString() ?? "" : ""
-                });
+                };
+                Activity.Add(entry);
+                group.Events.Add(entry);
             }
         }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException) { ReportUnreachable(); }
@@ -398,6 +414,12 @@ public sealed class LookupOption
     public override string ToString() => Name;
 }
 
+public sealed class ActivityMonthGroup
+{
+    public string MonthYear { get; init; } = "";
+    public ObservableCollection<ActivityView> Events { get; } = [];
+}
+
 public sealed class ActivityView
 {
     public string ActorName { get; init; } = "";
@@ -406,7 +428,10 @@ public sealed class ActivityView
     public string CylinderTypeId { get; init; } = "";
     public int Quantity { get; init; }
     public string Timestamp { get; init; } = "";
+    public string DateLabel { get; init; } = "";
+    public string TimeLabel { get; init; } = "";
     public string Note { get; init; } = "";
+    public string Summary => Quantity > 0 ? Quantity + " · " + CylinderTypeId : CylinderTypeId;
 }
 
 public sealed class DispatchLineView
