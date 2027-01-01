@@ -78,6 +78,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             var user = profileDocument.RootElement.GetProperty("user");
             Role = user.GetProperty("role").GetString() ?? "";
             DisplayName = user.GetProperty("display_name").GetString() ?? "";
+            OnPropertyChanged(nameof(Role));
+            OnPropertyChanged(nameof(DisplayName));
             if (Role is not ("ADMIN" or "MASTER_ADMIN")) { Status = "Admin access required"; Message = "The Windows administration system is restricted to administrator accounts."; return; }
 
             using var document = JsonDocument.Parse(body);
@@ -120,6 +122,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             SelectedAdjustmentCylinderTypeId = CylinderTypes.FirstOrDefault()?.Id ?? "";
         if (string.IsNullOrEmpty(SelectedTransferCylinderTypeId))
             SelectedTransferCylinderTypeId = CylinderTypes.FirstOrDefault()?.Id ?? "";
+        OnPropertyChanged(nameof(SelectedAdjustmentLocationId));
+        OnPropertyChanged(nameof(SelectedTransferSourceId));
+        OnPropertyChanged(nameof(SelectedTransferDestinationId));
+        OnPropertyChanged(nameof(SelectedAdjustmentCylinderTypeId));
+        OnPropertyChanged(nameof(SelectedTransferCylinderTypeId));
     }
 
     private async Task LoadLookupAsync(string path, string propertyName, ObservableCollection<LookupOption> target)
@@ -164,6 +171,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             AdjustmentQuantity = 0;
             AdjustmentNote = "";
+            OnPropertyChanged(nameof(AdjustmentQuantity));
+            OnPropertyChanged(nameof(AdjustmentNote));
             await LoadInventoryAsync();
         }
     }
@@ -189,6 +198,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             TransferQuantity = 0;
             TransferNote = "";
+            OnPropertyChanged(nameof(TransferQuantity));
+            OnPropertyChanged(nameof(TransferNote));
             await LoadInventoryAsync();
         }
     }
@@ -210,7 +221,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                     ActorRole = row.GetProperty("actor_role").GetString() ?? "",
                     Action = row.GetProperty("transaction_type").GetString() ?? "",
                     CylinderTypeId = row.GetProperty("cylinder_type_id").GetString() ?? "",
-                    Quantity = row.GetProperty("quantity").GetInt32(),
+                    Quantity = row.TryGetProperty("quantity", out var quantity) && quantity.ValueKind == JsonValueKind.Number ? quantity.GetInt32() : 0,
                     Timestamp = row.GetProperty("server_timestamp").GetString() ?? "",
                     Note = row.TryGetProperty("reason", out var reason) ? reason.GetString() ?? "" : ""
                 });
